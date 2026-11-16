@@ -1,14 +1,14 @@
 """Serves index.html and forwards /api/* to the local Ollama, so only this one port is exposed.
 Listens on localhost and the Tailscale address only (not your regular Wi-Fi/LAN)."""
-import json, subprocess, sys, threading, urllib.request, urllib.error
+import json, os, subprocess, sys, threading, urllib.request, urllib.error
 from urllib.parse import urlparse, parse_qs
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-PORT = 8090
+PORT = int(os.environ.get("LINGO_PORT", 8090))
 OLLAMA = "http://127.0.0.1:11434"
 HTML = Path(__file__).with_name("index.html")
-DATA = Path(__file__).with_name("data.json")  # your cards, chat and settings; git-ignored
+DATA = Path(os.environ.get("LINGO_DATA") or Path(__file__).with_name("data.json"))  # your cards, chat and settings; git-ignored
 STATIC = {
     "index.html": "text/html; charset=utf-8",
     "logo.svg": "image/svg+xml",

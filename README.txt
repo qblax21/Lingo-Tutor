@@ -21,3 +21,16 @@ Piper voices go in the voices folder (.onnx + .onnx.json), e.g. de_DE-thorsten-h
 Download more from https://huggingface.co/rhasspy/piper-voices (the filename starts with the language code,
 e.g. fr_FR-..., es_ES-..., it_IT-...). Whisper downloads itself on first use (about 1.6 GB).
 Settings > Voice switches back to the browser's built-in voice.
+
+--- How the tutor teaches (learning-science principles) ---
+People remember what they PRODUCE (recall, explain, speak), not what they read. So:
+- The tutor hints before it answers, keeps its turns short, and asks you to reuse corrected patterns later.
+- Translations are hidden until you tap them (Settings > Translations to change).
+- Flashcards make you type the answer (new words are recognised first, learned words are produced);
+  pronunciation cards are spoken. Cards come back on a spaced schedule (1, 3, 7, 16, 35 days).
+- Every mistake the tutor corrects is logged (tag + wrong/right). Recurring patterns, forgotten words, your
+  goal, your study plan and your recent accuracy are given to the tutor each conversation, so it adapts.
+- Chat modes (the menu above the chat): Interview me, Level check, Quiz my weak spots, Role-play (optional
+  30 s timer), Teach it back. Progress tab: stats, goal, study plan, "Find the root causes", mistake cards.
+Your profile lives in data.json next to the server (git-ignored). Export in Settings backs it up.
+A small local model can misjudge grammar or invent rules: for anything important, double-check.

@@ -48,6 +48,18 @@
   .flash { text-align:center; padding:32px 16px; }
   .flash .big { font-size:28px; margin-bottom:8px; }
   .err { color:var(--bad); font-size:14px; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:8px; margin-bottom:12px; }
+  .stat { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px 12px; }
+  .stat b { display:block; font-size:24px; }
+  .stat span { font-size:13px; color:var(--mute); }
+  h3 { margin:0 0 6px; font-size:16px; }
+  .plan label { display:flex; gap:8px; align-items:flex-start; margin:6px 0; font-size:15px; color:var(--ink); }
+  .plan input { width:auto; margin-top:5px; }
+  .plan .done { text-decoration:line-through; color:var(--mute); }
+  .errrow { padding:6px 0; border-bottom:1px solid var(--line); font-size:15px; }
+  .errrow small { color:var(--mute); display:block; }
+  .good { color:var(--good); } .bad { color:var(--bad); }
+  #timer { font-weight:600; color:var(--warn); margin:0 0 0 4px; }
 </style>
 </head>
 <body>
@@ -56,6 +68,7 @@
   <button id="tab-chat" class="active">Chat</button>
   <button id="tab-cards">Cards <span id="due"></span></button>
   <button id="tab-pron">Pronounce</button>
+  <button id="tab-progress">Progress</button>
   <button id="tab-settings">Settings</button>
 </header>
 <main>
@@ -81,6 +94,11 @@
       <input id="native" placeholder="e.g. English">
       <label>Level</label>
       <select id="level"><option>Beginner</option><option>Elementary</option><option>Intermediate</option><option>Advanced</option></select>
+      <label>Translations under tutor messages</label>
+      <select id="reveal">
+        <option value="tap">Hidden until I tap (you learn more by trying first)</option>
+        <option value="show">Always show</option>
+      </select>
       <label>Scenario (optional)</label>
       <input id="scenario" placeholder="e.g. ordering at a café, job interview, free chat">
       <label>Model</label>
@@ -95,6 +113,17 @@
   </section>
 
   <section id="view-chat">
+    <div class="row" style="margin-bottom:10px">
+      <select id="mode" title="What should the tutor do?">
+        <option value="chat">💬 Conversation</option>
+        <option value="interview">🧭 Interview me (set my goals)</option>
+        <option value="levelcheck">📝 Level check (exam)</option>
+        <option value="quiz">🎯 Quiz my weak spots</option>
+        <option value="roleplay">🎭 Role-play (sparring)</option>
+        <option value="teachback">🔁 Teach it back</option>
+      </select>
+      <button id="timed" title="Give yourself 30 seconds per answer">⏳ Timed</button>
+    </div>
     <div id="log"></div>
     <div class="row">
       <textarea id="input" rows="2" placeholder="Write in your target language…"></textarea>
@@ -111,7 +140,24 @@
         <option value="5">after 5s silence</option><option value="8">after 8s silence</option>
       </select>
     </div>
-    <p id="status" class="err"></p>
+    <p><span id="status" class="err"></span><span id="timer"></span></p>
+  </section>
+
+  <section id="view-progress" class="hidden">
+    <div class="stats" id="pgStats"></div>
+    <div class="card">
+      <h3>🧭 My goal</h3>
+      <textarea id="pgGoal" rows="3" placeholder="What are you learning this for, by when, and how will you be tested? (Or use Chat → Interview me and the tutor fills this in.)"></textarea>
+      <p><button id="pgPlanBtn">🗺 Make my study plan</button> <span id="pgPlanStatus" class="note"></span></p>
+      <div id="pgPlan" class="plan"></div>
+    </div>
+    <div class="card">
+      <h3>🔁 What I keep getting wrong</h3>
+      <div id="pgErrors"></div>
+      <p><button id="pgDiagBtn">🔍 Find the root causes</button> <button id="pgCardsBtn">+ Practice cards from my mistakes</button> <span id="pgDiagStatus" class="note"></span></p>
+      <label>Tutor's notes about me (you can edit these — the tutor reads them)</label>
+      <textarea id="pgNotes" rows="5" placeholder="Run “Find the root causes” once you've chatted for a while."></textarea>
+    </div>
   </section>
 
   <section id="view-pron" class="hidden">
@@ -139,7 +185,7 @@ const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; 
 const SYNC = location.protocol.startsWith('http');   // served by server.py -> keep data on the PC
 let pushTimer;
 const save = (k, v) => { localStorage.setItem(k, JSON.stringify(v)); pushSoon(); };
-function snapshot() { const { key, ...safe } = cfg; return { cfg:safe, history, cards }; }   // API key never leaves the device
+function snapshot() { const { key, ...safe } = cfg; return { cfg:safe, history, cards, profile }; }   // API key never leaves the device
 function pushSoon() {
   if (!SYNC) return;
   clearTimeout(pushTimer);
@@ -149,6 +195,8 @@ function applyData(d) {
   if (d.cfg) cfg = Object.assign(cfg, d.cfg, { key:cfg.key });
   if (d.history) history = d.history;
   if (d.cards) cards = d.cards;
+  if (d.profile) profile = Object.assign(profile, d.profile);
+  localStorage.setItem('profile', JSON.stringify(profile));
   localStorage.setItem('cfg', JSON.stringify(cfg));
   localStorage.setItem('history', JSON.stringify(history));
   localStorage.setItem('cards', JSON.stringify(cards));
@@ -163,20 +211,24 @@ async function pull() {
 }
 
 let cfg = Object.assign(
-  { voiceEngine:'local', autoSend:true, pauseSecs:3, provider:'ollama', ollamaModel:'qwen2.5:7b', key:'', target:'', native:'English', level:'Beginner', scenario:'', model:'claude-haiku-5-5' },
+  { mode:'chat', reveal:'tap', timed:false, voiceEngine:'local', autoSend:true, pauseSecs:3, provider:'ollama', ollamaModel:'qwen2.5:7b', key:'', target:'', native:'English', level:'Beginner', scenario:'', model:'claude-haiku-5-5' },
   load('cfg', {}));
 let history = load('history', []);   // {role, content} for the API
-let cards = load('cards', []);       // {front, back, box, due}
+let cards = load('cards', []);       // {front, back, box, due, miss, type: vocab|fix|say}
+// What the tutor knows about you. Stays on the PC (data.json) with your cards.
+let profile = Object.assign({ goal:'', plan:[], notes:'', mistakes:[], turns:[], days:[] }, load('profile', {}));
 let busy = false;
 
 // ---------- tabs ----------
 function show(tab) {
-  for (const t of ['chat','cards','pron','settings']) {
+  for (const t of ['chat','cards','pron','progress','settings']) {
     $('view-'+t).classList.toggle('hidden', t !== tab);
     $('tab-'+t).classList.toggle('active', t === tab);
   }
   if (tab === 'cards') nextCard();
+  if (tab === 'progress') renderProgress();
 }
+$('tab-progress').onclick = () => show('progress');
 $('tab-chat').onclick = () => show('chat');
 $('tab-cards').onclick = () => show('cards');
 $('tab-pron').onclick = () => show('pron');
@@ -194,16 +246,103 @@ $('save').onclick = () => {
 $('reset').onclick = () => { history = []; save('history', history); $('log').innerHTML = ''; greet(); show('chat'); };
 
 // ---------- chat ----------
-function system() {
-  return `You are a friendly, patient ${cfg.target} language tutor for a ${cfg.level} learner whose native language is ${cfg.native}.
-${cfg.scenario ? `Role-play scenario: ${cfg.scenario}.` : 'Hold a natural conversation on everyday topics.'}
-Always reply with ONLY a JSON object, no markdown fences, with these keys:
-- "reply": your next conversational message, written in ${cfg.target} at ${cfg.level} level (short, 1-3 sentences, end with a question to keep the user talking).
-- "translation": ${cfg.native} translation of your reply.
-- "correction": if the user's last message had mistakes, the corrected sentence in ${cfg.target} plus a one-line explanation in ${cfg.native}; otherwise an empty string.
-- "vocab": array of up to 3 useful new words/phrases from your reply, each {"word": "...", "meaning": "..."} (meaning in ${cfg.native}).
-If the user writes in ${cfg.native}, help them say it in ${cfg.target} and continue the conversation.`;
+// ---------- what the tutor knows about you ----------
+const ymd = d => d.toLocaleDateString('sv');   // local YYYY-MM-DD
+const today = () => ymd(new Date());
+function topErrors(n) {   // most frequent mistake patterns among the last 60 logged
+  const by = {};
+  for (const m of profile.mistakes.slice(-60)) (by[m.tag] ||= { tag:m.tag, count:0, ex:m }).count++, by[m.tag].ex = m;
+  return Object.values(by).sort((a, b) => b.count - a.count).slice(0, n);
 }
+const weakWords = n => cards.filter(c => (c.miss || 0) > 0 && c.type !== 'fix').sort((a, b) => b.miss - a.miss).slice(0, n).map(c => c.front);
+function accuracy(from, to) {   // share of the user's messages (turns[from..to]) with no mistakes; null if too few
+  const t = profile.turns.slice(from, to);
+  return t.length >= 3 ? t.filter(x => x.ok).length / t.length : null;
+}
+function streak() {   // consecutive days practiced, counting back from today (or yesterday, if you haven't started today)
+  const d = new Date();
+  if (!profile.days.includes(ymd(d))) d.setDate(d.getDate() - 1);
+  let n = 0;
+  for (; profile.days.includes(ymd(d)); d.setDate(d.getDate() - 1)) n++;
+  return n;
+}
+function logTurn(obj) {   // called after each real user message has been graded by the tutor
+  const ms = (Array.isArray(obj.mistakes) ? obj.mistakes : []).filter(m => m && m.wrong && m.right && m.tag);
+  profile.turns.push({ t:Date.now(), ok:!ms.length && !obj.correction });
+  for (const m of ms) profile.mistakes.push({ t:Date.now(), tag:String(m.tag).toLowerCase().slice(0, 40), wrong:String(m.wrong).slice(0, 200), right:String(m.right).slice(0, 200) });
+  if (!profile.days.includes(today())) profile.days.push(today());
+  profile.turns = profile.turns.slice(-200); profile.mistakes = profile.mistakes.slice(-300); profile.days = profile.days.slice(-400);
+  save('profile', profile);
+}
+
+function profileContext() {
+  const out = [], errs = topErrors(4), weak = weakWords(8), acc = accuracy(-10);
+  if (profile.goal) out.push(`Their goal: ${profile.goal}`);
+  const next = profile.plan.find(p => !p.done);
+  if (next) out.push(`Current focus from their study plan: ${next.title}`);
+  if (errs.length) out.push('Recurring mistakes: ' + errs.map(e => `${e.tag} (${e.count}x, e.g. "${e.ex.wrong}" should be "${e.ex.right}")`).join('; '));
+  if (weak.length) out.push('Words they keep forgetting (weave these in): ' + weak.join(', '));
+  if (acc != null) out.push(`They got ${Math.round(acc * 100)}% of their last messages fully right: ` + (acc > .85 ? 'raise the difficulty a little.' : acc < .5 ? 'make it easier and more supportive.' : 'difficulty is about right.'));
+  if (profile.notes) out.push('Notes on this learner: ' + profile.notes);
+  return out.length ? out.join('\n') : 'New learner: nothing known yet.';
+}
+
+const MODES = {
+  chat: () => cfg.scenario ? `Mode: conversation. Scenario: ${cfg.scenario}.` : 'Mode: conversation about everyday topics the learner enjoys.',
+  interview: () => `Mode: INTERVIEWER. Find out what this learner needs by asking ONE short question per turn (you may use ${cfg.native}): why they are learning ${cfg.target}, by when, how they will be tested or use it, what they can already do, how much time they have, topics they like. Be specific and push back on vague answers ("what exactly will you need to say?"). After about 5 answers, set "goal_summary" to a specific 2-3 sentence summary of their goal and situation, and tell them to open the Progress tab to make a plan.`,
+  levelcheck: () => `Mode: EXAMINER. Ask ONE question at a time in ${cfg.target}, starting easy and getting harder after each correct answer. Do not help or hint during the exam. Stop after two wrong answers in a row, or after 10 questions, then set "level_estimate" to exactly one of Beginner, Elementary, Intermediate, Advanced, and explain in ${cfg.native} what they did well and where they hit their limit.`,
+  quiz: () => `Mode: QUIZ. Quiz the learner on their weak spots from the profile (recurring mistakes and forgotten words): ONE question per turn, such as filling a blank or translating a short ${cfg.native} sentence into ${cfg.target}. Give feedback after each answer, then ask the next question.`,
+  roleplay: () => `Mode: SPARRING PARTNER. Stay in character for this scenario: ${cfg.scenario || 'a realistic everyday situation (say who you are in your first message)'}. Be realistic, not too easy: ask follow-ups or push back when answers are vague. Only break character to correct a mistake.`,
+  teachback: () => `Mode: LISTENER. Pick one grammar point or phrase from the learner's weak spots (or one suited to their level). Explain it in at most two sentences, then ask them to explain it back in their own words and use it in a sentence of their own. Grade strictly against what you taught and say exactly what they missed.`
+};
+
+function system() {
+  return `You are a ${cfg.target} tutor for a ${cfg.level} learner whose native language is ${cfg.native}. Be warm but honest: never praise a wrong answer, and if you are not sure about a rule or word, say so instead of guessing.
+HOW YOU TEACH (people learn by producing, not by reading):
+- Keep your turns short. Make the learner answer, write or speak; prefer questions to explanations.
+- Do not hand over answers. If they are stuck, give ONE hint first and the answer only if they are still stuck.
+- When you correct something, a few turns later ask them to use that structure again without help.
+- Keep difficulty just above their level.
+WHAT YOU KNOW ABOUT THEM:
+${profileContext()}
+${MODES[cfg.mode] ? MODES[cfg.mode]() : MODES.chat()}
+Always reply with ONLY a JSON object, no markdown fences, with these keys:
+- "reply": your next message, in ${cfg.target} at ${cfg.level} level (short; end with a question or task) — except where the mode says to use ${cfg.native}.
+- "translation": ${cfg.native} translation of your reply.
+- "correction": if the user's last message had mistakes, the corrected sentence in ${cfg.target} plus a one-line explanation in ${cfg.native}; otherwise "".
+- "mistakes": one entry per mistake in the user's last message, each {"wrong": the wrong words, "right": the right words, "tag": 2-4 word English name of the pattern, e.g. "noun gender", "verb conjugation", "word order", "wrong preposition"}; [] if none.
+- "vocab": up to 3 useful new words/phrases from your reply, each {"word": "...", "meaning": "..."} (meaning in ${cfg.native}).
+- Only when the mode asks for them: "level_estimate", "goal_summary".
+If the user writes in ${cfg.native}, help them say it in ${cfg.target} and carry on.`;
+}
+
+// one place that talks to the AI (local Ollama or Anthropic), used by chat, plan-making and diagnosis
+async function callLLM(sys, messages, json = true) {
+  messages = messages.map(({ role, content }) => ({ role, content }));
+  if (cfg.provider === 'ollama') {
+    let res;
+    try {
+      // served by server.py -> same-origin proxy; opened as a file -> talk to Ollama directly
+      const base = location.protocol.startsWith('http') ? '' : 'http://localhost:11434';
+      res = await fetch(base + '/api/chat', {
+        method:'POST',
+        body: JSON.stringify({ model:cfg.ollamaModel, stream:false, format:json ? 'json' : undefined, messages:[{ role:'system', content:sys }, ...messages] })
+      });
+    } catch { throw new Error("Can't reach Ollama at localhost:11434. Is it installed and running? (see README.txt)"); }
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    return data.message.content;
+  }
+  const res = await fetch('https://api.anthropic.com/v1/messages', {
+    method:'POST',
+    headers:{ 'content-type':'application/json', 'x-api-key':cfg.key, 'anthropic-version':'2023-06-01', 'anthropic-dangerous-direct-browser-access':'true' },
+    body: JSON.stringify({ model:cfg.model, max_tokens:900, system:sys, messages })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error?.message || res.statusText);
+  return data.content.map(b => b.text || '').join('');
+}
+const llmReady = () => !((cfg.provider === 'anthropic' && !cfg.key) || !cfg.target);
 
 function addMsg(cls, text, extra) {
   const d = document.createElement('div');
@@ -215,7 +354,17 @@ function addMsg(cls, text, extra) {
   return d;
 }
 
-function renderAI(obj) {
+const LEVELS = ['Beginner', 'Elementary', 'Intermediate', 'Advanced'];
+let timerId;
+function stopTimer() { clearInterval(timerId); $('timer').textContent = ''; }
+function startTimer(secs = 30) {   // sparring: answer within the time, like a real conversation
+  stopTimer();
+  let n = secs;
+  const tick = () => { $('timer').textContent = n > 0 ? `⏳ ${n}s` : "⏳ Time's up — answer anyway"; if (n-- <= 0) clearInterval(timerId); };
+  tick(); timerId = setInterval(tick, 1000);
+}
+
+function renderAI(obj, fresh) {
   const box = document.createElement('div');
   box.className = 'note';
   if (obj.correction) {
@@ -226,8 +375,25 @@ function renderAI(obj) {
   }
   if (obj.translation) {
     const t = document.createElement('div');
-    t.textContent = obj.translation;
+    if (cfg.reveal === 'show') t.textContent = obj.translation;
+    else {   // try to understand it first: reading the answer is not learning
+      t.className = 'words';
+      const b = document.createElement('span');
+      b.textContent = '👁 Translation';
+      b.onclick = () => { t.className = ''; t.textContent = obj.translation; };
+      t.appendChild(b);
+    }
     box.appendChild(t);
+  }
+  const lvl = LEVELS.find(l => l.toLowerCase() === String(obj.level_estimate || '').toLowerCase());
+  if (lvl) {
+    const w = document.createElement('div');
+    w.className = 'words';
+    const s = document.createElement('span');
+    s.textContent = lvl === cfg.level ? `📝 Estimated level: ${lvl} (matches your setting)` : `📝 Estimated level: ${lvl} — tap to set it`;
+    s.onclick = () => { cfg.level = lvl; save('cfg', cfg); fillSettings(); s.textContent = `Level set to ${lvl} ✓`; };
+    w.appendChild(s);
+    box.appendChild(w);
   }
   if (obj.vocab?.length) {
     const w = document.createElement('div');
@@ -257,7 +423,8 @@ function renderAI(obj) {
     box.appendChild(h);
   }
   addMsg('ai', obj.reply, box);
-  if (talkMode && obj.reply) speak(obj.reply);
+  if (fresh && cfg.timed && obj.reply) startTimer();
+  if (talkMode && fresh && obj.reply) speak(obj.reply);
 }
 
 // ---------- voice ----------
@@ -442,7 +609,7 @@ function showPron(d, target) {
   if (tricky.length) {
     const add = document.createElement('button');
     add.textContent = '+ Add tricky words to cards';
-    add.onclick = () => { tricky.forEach(w => addCard(w.word, 'from: ' + target)); add.disabled = true; add.textContent = 'Added ✓'; };
+    add.onclick = () => { tricky.forEach(w => addCard(w.word, 'from: ' + target, 'say')); add.disabled = true; add.textContent = 'Added ✓'; };
     row.appendChild(add);
   }
   box.appendChild(row);
@@ -521,53 +688,45 @@ if ('speechSynthesis' in window) speechSynthesis.getVoices();
 
 function parse(text) {
   const m = text.match(/\{[\s\S]*\}/);
-  try { return JSON.parse(m ? m[0] : text); } catch { return { reply: text }; }
+  let o;
+  try { o = JSON.parse(m ? m[0] : text); } catch { return { reply: text }; }
+  if (!o || typeof o !== 'object') return { reply: String(text) };
+  // small models sometimes return objects where text was asked for: coerce so the page never shows "[object Object]"
+  const flat = v => v == null ? '' : typeof v === 'string' ? v
+    : Array.isArray(v) ? v.map(flat).filter(Boolean).join('; ')
+    : (v.wrong || v.word || '') && (v.right || v.correct) ? `${v.wrong || v.word} → ${v.right || v.correct}${v.explanation ? ' — ' + v.explanation : ''}`
+    : Object.values(v).map(flat).filter(Boolean).join(' — ');
+  for (const k of ['reply', 'translation', 'correction']) if (k in o) o[k] = flat(o[k]);
+  return o;
 }
 
-async function ask(userText) {
-  if ((cfg.provider === 'anthropic' && !cfg.key) || !cfg.target) { show('settings'); return; }
+function answersSinceSwitch() {   // learner messages since the last (hidden) mode switch or opener
+  let n = 0;
+  for (let i = history.length - 1; i >= 0 && !history[i].hidden; i--) if (history[i].role === 'user') n++;
+  return n;
+}
+
+// userText: what the learner said. hidden: an instruction to the tutor that is not shown in the chat (and not graded).
+async function ask(userText, hidden = false) {
+  if (!llmReady()) { show('settings'); return; }
   if (busy) return;
   busy = true; $('send').disabled = true; $('status').textContent = '';
+  stopTimer();
   if (userText) {
-    addMsg('me', userText);
-    history.push({ role:'user', content:userText });
+    if (!hidden) addMsg('me', userText);
+    history.push({ role:'user', content:userText, hidden });
   }
   const wait = addMsg('ai', '…');
   try {
-    let text;
-    if (cfg.provider === 'ollama') {
-      let res;
-      try {
-        // served by server.py -> same-origin proxy; opened as a file -> talk to Ollama directly
-        const base = location.protocol.startsWith('http') ? '' : 'http://localhost:11434';
-        res = await fetch(base + '/api/chat', {
-          method:'POST',
-          body: JSON.stringify({
-            model:cfg.ollamaModel, stream:false, format:'json',
-            messages:[{ role:'system', content:system() }, ...history.slice(-30)]
-          })
-        });
-      } catch { throw new Error("Can't reach Ollama at localhost:11434. Is it installed and running? (see README.txt)"); }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || res.statusText);
-      text = data.message.content;
-    } else {
-      const res = await fetch('https://api.anthropic.com/v1/messages', {
-        method:'POST',
-        headers:{
-          'content-type':'application/json',
-          'x-api-key':cfg.key,
-          'anthropic-version':'2023-06-01',
-          'anthropic-dangerous-direct-browser-access':'true'
-        },
-        body: JSON.stringify({ model:cfg.model, max_tokens:700, system:system(), messages:history.slice(-30) })
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error?.message || res.statusText);
-      text = data.content.map(b => b.text || '').join('');
-    }
+    let text = await callLLM(system(), history.slice(-30));
     wait.remove();
-    renderAI(parse(text));
+    const obj = parse(text);
+    if ((obj.level_estimate || obj.goal_summary) && answersSinceSwitch() < 3) {   // small models announce verdicts before asking anything
+      delete obj.level_estimate; delete obj.goal_summary; text = JSON.stringify(obj);
+    }
+    if (obj.goal_summary && typeof obj.goal_summary === 'string') { profile.goal = obj.goal_summary; save('profile', profile); }
+    if (!hidden) logTurn(obj);   // grade-tracking for the profile; the opening message has nothing to grade
+    renderAI(obj, true);
     history.push({ role:'assistant', content:text });
     save('history', history);
   } catch (e) {
@@ -580,10 +739,17 @@ async function ask(userText) {
 
 // seed history with a hidden opener so the tutor speaks first
 function greet() {
-  history = [{ role:'user', content:'(Start the conversation with a short greeting and a first question.)' }];
+  history = [];
   busy = false;
-  ask(null);
+  ask('(Start now with a short greeting and a first question.)', true);
 }
+
+$('mode').onchange = () => {   // switching mode makes the tutor start that activity right away
+  cfg.mode = $('mode').value; save('cfg', cfg);
+  stopRec(); ask(`(Switch to the new mode now and begin. Mode: ${cfg.mode}.)`, true);
+};
+const syncTimed = () => { $('timed').classList.toggle('active', !!cfg.timed); $('timed').textContent = cfg.timed ? '⏳ Timed: 30s' : '⏳ Timed'; };
+$('timed').onclick = () => { cfg.timed = !cfg.timed; save('cfg', cfg); syncTimed(); if (!cfg.timed) stopTimer(); };
 
 function send() {
   if (lr) return finishLocal(true);   // still recording: transcribe what was said, then send
@@ -597,7 +763,8 @@ $('send').onclick = () => { unlockAudio(); send(); };
 $('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
 
 function restoreLog() {
-  for (const m of history.slice(1)) {
+  for (const [i, m] of history.entries()) {
+    if (m.hidden || (i === 0 && m.role === 'user' && m.content.startsWith('('))) continue;   // (older saves marked the opener only by its parentheses)
     if (m.role === 'user') addMsg('me', m.content);
     else renderAI(parse(m.content));
   }
@@ -605,10 +772,12 @@ function restoreLog() {
 
 // ---------- flashcards (Leitner boxes) ----------
 const DAYS = [0, 1, 3, 7, 16, 35];
-function addCard(front, back) {
-  if (cards.some(c => c.front === front)) return;
-  cards.push({ front, back, box:0, due:Date.now() });
+// type: vocab (word + meaning), fix (wrong sentence -> corrected one), say (pronunciation; back = "from: sentence")
+function addCard(front, back, type = 'vocab') {
+  if (cards.some(c => c.front === front)) return false;
+  cards.push({ front, back, type, box:0, miss:0, due:Date.now() });
   save('cards', cards); updateDue();
+  return true;
 }
 function dueCards() { return cards.filter(c => c.due <= Date.now()); }
 function updateDue() { const n = dueCards().length; $('due').textContent = n ? `(${n})` : ''; }
@@ -623,33 +792,177 @@ function nextCard() {
     return;
   }
   current = due[Math.floor(Math.random() * due.length)];
-  box.innerHTML = `<div class="big"></div><p class="note">What does this mean?</p><p><button id="reveal" class="primary">Show answer</button></p>`;
-  box.querySelector('.big').textContent = current.front;
-  $('reveal').onclick = () => {
-    box.innerHTML = `<div class="big"></div><div class="note"></div><p class="row" style="justify-content:center"><button id="no">Missed it</button><button id="yes" class="primary">Got it</button></p>`;
-    box.querySelector('.big').textContent = current.front;
-    box.querySelector('.note').textContent = current.back;
-    $('no').onclick = () => grade(false);
-    $('yes').onclick = () => grade(true);
+  const v = cardView(current);
+  box.innerHTML = `<p class="note" id="cask"></p><div class="big" id="cq"></div><div id="cbody"></div>`;
+  $('cask').textContent = v.ask;
+  $('cq').textContent = v.q;
+  const body = $('cbody');
+  const grading = (ok, extra) => {   // after answering: show the answer and move on
+    body.innerHTML = `<p id="cres"></p><p class="note" id="canswer"></p><p class="row" style="justify-content:center" id="cbtns"></p>`;
+    $('cres').className = ok ? 'good' : 'bad';
+    $('cres').textContent = ok ? '✓ Correct' + (extra || '') : '✗ Not quite';
+    $('canswer').textContent = v.kind === 'say' ? v.a : 'Answer: ' + v.a;
+    const next = document.createElement('button');
+    next.className = 'primary'; next.textContent = 'Next →';
+    next.onclick = () => grade(ok);
+    $('cbtns').appendChild(next);
+    if (!ok) {   // typos happen: let the learner overrule
+      const own = document.createElement('button');
+      own.textContent = 'I was right';
+      own.onclick = () => grade(true);
+      $('cbtns').prepend(own);
+    }
+    if (v.listen) {
+      const l = document.createElement('button');
+      l.textContent = '🔊'; l.onclick = () => { unlockAudio(); speak(v.a); };
+      $('cbtns').prepend(l);
+    }
   };
+  if (v.kind === 'type') {
+    body.innerHTML = `<p><input id="cans" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type your answer…"></p><p><button id="ccheck" class="primary">Check</button> <button id="cskip">I don't know</button></p>`;
+    const check = () => { const r = checkAnswer($('cans').value, v.a); grading(r.ok, r.note); };
+    $('ccheck').onclick = check;
+    $('cskip').onclick = () => grading(false);
+    $('cans').addEventListener('keydown', e => { if (e.key === 'Enter') check(); });
+    $('cans').focus();
+  } else {   // say: pronunciation card — say it out loud, then judge yourself (or check with the Pronounce tab)
+    body.innerHTML = `<p class="note" id="cctx"></p><p class="row" style="justify-content:center;flex-wrap:wrap"><button id="chear">🔊 Hear it</button><button id="ccheckp">🎯 Check my pronunciation</button></p><p class="row" style="justify-content:center"><button id="cno">Missed it</button><button id="cyes" class="primary">Got it</button></p>`;
+    $('cctx').textContent = v.a;
+    $('chear').onclick = () => { unlockAudio(); speak(current.front); };
+    $('ccheckp').onclick = () => practice(v.a.includes(current.front) ? v.a : current.front);
+    $('cno').onclick = () => grade(false);
+    $('cyes').onclick = () => grade(true);
+  }
+}
+
+// What a card asks. New words are recognised first; once learned they are produced (the harder, better-remembered direction).
+function cardView(c) {
+  if (c.type === 'fix') return { ask:'Correct this sentence', q:c.front, a:c.back, kind:'type', listen:true };
+  if (c.type === 'say' || /^from: /.test(c.back)) return { ask:'Say this out loud', q:c.front, a:c.back.replace(/^from: /, ''), kind:'say' };
+  const produce = c.box >= 1 && Math.random() < 0.7;
+  return produce
+    ? { ask:`How do you say this in ${cfg.target}?`, q:c.back, a:c.front, kind:'type', listen:true }
+    : { ask:'What does this mean?', q:c.front, a:c.back, kind:'type' };
+}
+
+const strip = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '');
+const clean = s => s.toLowerCase().replace(/[^\p{L}\p{N}\s'’-]/gu, '').replace(/\s+/g, ' ').trim();
+function lev(a, b) {
+  const d = Array.from({ length:a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)
+    d[i][j] = Math.min(d[i-1][j] + 1, d[i][j-1] + 1, d[i-1][j-1] + (a[i-1] === b[j-1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+function checkAnswer(given, answer) {   // exact, or just an accent / one-letter slip, against any of the accepted variants
+  const g = clean(given);
+  if (!g) return { ok:false };
+  const variants = [answer, ...answer.split(/[\/;,]/)].map(v => clean(v.replace(/\(.*?\)/g, ''))).filter(Boolean);
+  if (variants.includes(g)) return { ok:true };
+  if (variants.some(v => strip(v) === strip(g))) return { ok:true, note:' (watch the accents)' };
+  if (variants.some(v => v.length >= 5 && lev(v, g) === 1)) return { ok:true, note:' (small typo)' };
+  return { ok:false };
 }
 function grade(ok) {
   current.box = ok ? Math.min(current.box + 1, DAYS.length - 1) : 0;
+  if (!ok) current.miss = (current.miss || 0) + 1;
   current.due = Date.now() + (ok ? DAYS[current.box] * 864e5 : 60e3);
-  save('cards', cards); updateDue(); nextCard();
+  if (!profile.days.includes(today())) profile.days.push(today());
+  save('cards', cards); save('profile', profile); updateDue(); nextCard();
 }
+
+// ---------- progress: stats, study plan, root causes ----------
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+
+function renderProgress() {
+  const known = cards.filter(c => c.box >= 3).length, a1 = accuracy(-10), a0 = accuracy(-20, -10);
+  const trend = a1 != null && a0 != null ? (a1 > a0 ? ' ▲' : a1 < a0 ? ' ▼' : '') : '';
+  $('pgStats').replaceChildren(...[
+    [streak() + ' 🔥', 'day streak'],
+    [profile.turns.length, 'messages graded'],
+    [a1 == null ? '–' : Math.round(a1 * 100) + '%' + trend, 'recent accuracy'],
+    [`${known}/${cards.length}`, 'cards well known'],
+    [cfg.level, 'level']
+  ].map(([b, s]) => { const d = el('div', 'stat'); d.append(el('b', '', b), el('span', '', s)); return d; }));
+
+  $('pgGoal').value = profile.goal;
+  $('pgPlan').replaceChildren(...profile.plan.map(p => {
+    const l = el('label'), c = el('input'), t = el('span', p.done ? 'done' : '', p.title);
+    c.type = 'checkbox'; c.checked = !!p.done;
+    c.onchange = () => { p.done = c.checked; t.className = p.done ? 'done' : ''; save('profile', profile); };
+    t.title = p.why || '';
+    l.append(c, t);
+    return l;
+  }));
+
+  const errs = topErrors(8);
+  $('pgErrors').replaceChildren(...(errs.length ? errs.map(e => {
+    const r = el('div', 'errrow', `${e.tag} — ${e.count}×`);
+    r.append(el('small', '', `“${e.ex.wrong}” → “${e.ex.right}”`));
+    return r;
+  }) : [el('p', 'note', 'Nothing logged yet. As you chat, the tutor records each mistake and groups them into patterns here.')]));
+  $('pgNotes').value = profile.notes;
+}
+$('pgGoal').onchange = () => { profile.goal = $('pgGoal').value.trim(); save('profile', profile); };
+$('pgNotes').onchange = () => { profile.notes = $('pgNotes').value.trim(); save('profile', profile); };
+
+$('pgPlanBtn').onclick = async () => {
+  if (!llmReady()) return show('settings');
+  $('pgPlanStatus').textContent = 'Thinking…';
+  try {
+    const text = await callLLM(
+      `You design study plans for ${cfg.target} learners whose native language is ${cfg.native}. Return ONLY JSON: {"plan":[{"title":"...","why":"..."}]} with 6-8 modules in a sensible order, each concrete and doable in about a week (for example "Dative case with everyday verbs"), "why" being one short sentence that includes where learners usually get stuck. Fit their goal and level, and skip what they already know.`,
+      [{ role:'user', content:`Level: ${cfg.level}.\n${profileContext()}` }]);
+    const plan = parse(text).plan;
+    if (!Array.isArray(plan) || !plan.length) throw new Error('The model did not return a plan. Try again.');
+    profile.plan = plan.filter(p => p && p.title).map(p => ({ title:String(p.title), why:String(p.why || ''), done:false }));
+    save('profile', profile); renderProgress();
+    $('pgPlanStatus').textContent = 'Plan ready — the tutor will follow it. Tick modules off as you finish them.';
+  } catch (e) { $('pgPlanStatus').textContent = 'Error: ' + e.message; }
+};
+
+$('pgDiagBtn').onclick = async () => {
+  if (!llmReady()) return show('settings');
+  if (profile.mistakes.length < 5) { $('pgDiagStatus').textContent = 'Not enough data yet — chat a bit more (need at least 5 logged mistakes).'; return; }
+  if (profile.notes && !confirm('This replaces your current notes. Continue?')) return;
+  $('pgDiagStatus').textContent = 'Analysing…';
+  try {
+    const lines = profile.mistakes.slice(-40).map(m => `${m.tag}: "${m.wrong}" -> "${m.right}"`).join('\n');
+    const weak = weakWords(10).join(', ');
+    const text = await callLLM(
+      `You are a language-learning diagnostician. Given a ${cfg.target} learner's logged mistakes, find the 2-4 ROOT misunderstandings that explain several mistakes at once (not a list of the individual mistakes). For each: name it, give the evidence from the log, and give one concrete practice suggestion. Only claim what the log supports; if the data is thin, say so. Write in ${cfg.native}, plain text, under 150 words. Return ONLY JSON: {"notes":"..."}`,
+      [{ role:'user', content:`Level: ${cfg.level}.\nMistakes (most recent last):\n${lines}\n${weak ? 'Words they keep forgetting: ' + weak : ''}` }]);
+    const notes = parse(text).notes;
+    if (typeof notes !== 'string' || !notes.trim()) throw new Error('The model did not return notes. Try again.');
+    profile.notes = notes.trim(); save('profile', profile); $('pgNotes').value = profile.notes;
+    $('pgDiagStatus').textContent = 'Done — the tutor now reads these notes every conversation.';
+  } catch (e) { $('pgDiagStatus').textContent = 'Error: ' + e.message; }
+};
+
+$('pgCardsBtn').onclick = () => {   // mistakes -> "fix this sentence" cards you must answer by typing
+  const seen = new Set();
+  let n = 0;
+  for (const m of profile.mistakes.slice().reverse()) {
+    if (seen.has(m.wrong) || n >= 30) continue;
+    seen.add(m.wrong);
+    if (addCard(m.wrong, m.right, 'fix')) n++;
+  }
+  $('pgDiagStatus').textContent = n ? `Added ${n} cards — find them under Cards.` : 'No new mistakes to add.';
+};
 
 // ---------- init ----------
 function refreshUI() {
   fillSettings(); updateDue();
   $('log').innerHTML = '';
   restoreLog();
+  syncTimed();
   if (!$('view-cards').classList.contains('hidden')) nextCard();
+  if (!$('view-progress').classList.contains('hidden')) renderProgress();
 }
 (async function init() {
   if (SYNC) { await pull(); try { voice = await (await fetch('/voice')).json(); } catch {} }
-  fillSettings(); updateDue(); syncAuto();
-  if ((cfg.provider === 'anthropic' && !cfg.key) || !cfg.target) show('settings');
+  fillSettings(); updateDue(); syncAuto(); syncTimed();
+  if (!llmReady()) show('settings');
   else if (history.length) restoreLog();
   else greet();
   // pick up changes made on another device when you come back to this tab

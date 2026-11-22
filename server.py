@@ -48,6 +48,7 @@ STATIC = {
     "apple-touch-icon.png": "image/png",
     "icon-512.png": "image/png",
     "manifest.webmanifest": "application/manifest+json",
+    "path-data.js": "text/javascript; charset=utf-8",
 }
 
 

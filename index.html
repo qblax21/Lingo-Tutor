@@ -61,6 +61,9 @@
   .good { color:var(--good); } .bad { color:var(--bad); }
   .overlay { position:fixed; inset:0; background:var(--bg); z-index:10; display:flex; align-items:center; justify-content:center; padding:16px; overflow:auto; }
   .overlay.hidden { display:none; }
+  .unit { padding:10px 0; border-bottom:1px solid var(--line); }
+  .unit .row { flex-wrap:wrap; margin-top:8px; }
+  .art-der { color:#2f6fed; } .art-die { color:#d6336c; } .art-das { color:#2f9e44; }
   .langbar { flex-basis:100%; display:flex; gap:6px; flex-wrap:wrap; }
   .langbar button { padding:3px 12px; font-size:14px; }
   #timer { font-weight:600; color:var(--warn); margin:0 0 0 4px; }
@@ -138,6 +141,7 @@
         <option value="quiz">🎯 Quiz my weak spots</option>
         <option value="roleplay">🎭 Role-play (sparring)</option>
         <option value="teachback">🔁 Teach it back</option>
+        <option value="unit">🧭 Beginner Path role-play (pick a unit on Progress)</option>
       </select>
       <button id="timed" title="Give yourself 30 seconds per answer">⏳ Timed</button>
     </div>
@@ -162,6 +166,11 @@
 
   <section id="view-progress" class="hidden">
     <div class="stats" id="pgStats"></div>
+    <div class="card">
+      <h3 id="pgPathHead">🧭 Beginner Path</h3>
+      <p id="pgPathNote" class="note"></p>
+      <div id="pgPath"></div>
+    </div>
     <div class="card">
       <h3>🧭 My goal</h3>
       <textarea id="pgGoal" rows="3" placeholder="What are you learning this for, by when, and how will you be tested? (Or use Chat → Interview me and the tutor fills this in.)"></textarea>
@@ -196,6 +205,7 @@
   </section>
 </main>
 
+<script src="path-data.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
@@ -206,7 +216,7 @@ let pushTimer;
 // store = { v:1, lang, cfg:{shared settings}, langs:{ de:{ target, history, cards, profile, prefs:{level,scenario,mode} }, pt:{...} } }
 // Everything you learn (chat, cards, mistakes, plan, streak) lives under ONE language, so German and Portuguese never mix.
 const DEFAULTS = { mode:'chat', reveal:'tap', timed:false, voiceEngine:'local', autoSend:true, pauseSecs:3, provider:'ollama', ollamaModel:'qwen2.5:14b', key:'', target:'', native:'English', level:'Beginner', scenario:'', model:'claude-haiku-5-5' };
-const LANG_DEFAULTS = { level:'Beginner', scenario:'', mode:'chat' };   // settings that belong to one language (plus its target name)
+const LANG_DEFAULTS = { level:'Beginner', scenario:'', mode:'chat', pathUnit:'' };   // settings that belong to one language (plus its target name)
 const KNOWN = { de:'German', pt:'European Portuguese' };               // always offered in the quick switch
 const SHORT = { de:'German', pt:'Português (PT)' };
 const ALIAS = [['german','de'],['deutsch','de'],['aleman','de'],['alemao','de'],['portugu','pt'],['spanish','es'],['espanol','es'],['french','fr'],['francais','fr'],
@@ -220,7 +230,7 @@ function langId(name) {   // "German", "Deutsch", "Europeu Portugues", "pt-PT" .
   const a = ALIAS.find(([k]) => s.includes(k));
   return a ? a[1] : s.replace(/[^a-z]+/g, '-').replace(/^-|-$/g, '') || 'x';
 }
-const newProfile = () => ({ goal:'', plan:[], notes:'', mistakes:[], turns:[], days:[] });
+const newProfile = () => ({ goal:'', plan:[], notes:'', mistakes:[], turns:[], days:[], path:{} });   // path: Beginner Path progress per unit id
 const newLang = target => ({ target, history:[], cards:[], profile:newProfile(), prefs:{ ...LANG_DEFAULTS } });
 
 function migrate(d) {   // anything we ever saved -> current format
@@ -263,9 +273,9 @@ function enterLang(id) {   // make a language the active one
 }
 function flush() {   // copy what is on screen back into the store
   if (!store || !lang) return;
-  const { key, target, level, scenario, mode, ...shared } = cfg;
+  const { key, target, level, scenario, mode, pathUnit, ...shared } = cfg;
   store.lang = lang; store.cfg = shared;
-  Object.assign(store.langs[lang] ||= newLang(target), { target, history, cards, profile, prefs:{ level, scenario, mode } });
+  Object.assign(store.langs[lang] ||= newLang(target), { target, history, cards, profile, prefs:{ level, scenario, mode, pathUnit } });
 }
 function save() {   // (callers pass a name and value out of habit; everything is saved together)
   if (!store) return;
@@ -440,6 +450,8 @@ function logTurn(obj) {   // called after each real user message has been graded
   profile.turns.push({ t:Date.now(), ok:!ms.length && !obj.correction });
   for (const m of ms) profile.mistakes.push({ t:Date.now(), tag:String(m.tag).toLowerCase().slice(0, 40), wrong:String(m.wrong).slice(0, 200), right:String(m.right).slice(0, 200) });
   if (!profile.days.includes(today())) profile.days.push(today());
+  const u = cfg.mode === 'unit' && currentUnit();
+  if (u) (profile.path[u.id] ||= { turns:0 }).turns++;   // a role-play message sent in this unit
   profile.turns = profile.turns.slice(-200); profile.mistakes = profile.mistakes.slice(-300); profile.days = profile.days.slice(-400);
   save('profile', profile);
 }
@@ -462,6 +474,16 @@ const MODES = {
   levelcheck: () => `Mode: EXAMINER. Ask ONE question at a time in ${cfg.target}, starting easy and getting harder after each correct answer. Do not help or hint during the exam. Stop after two wrong answers in a row, or after 10 questions, then set "level_estimate" to exactly one of Beginner, Elementary, Intermediate, Advanced, and explain in ${cfg.native} what they did well and where they hit their limit.`,
   quiz: () => `Mode: QUIZ. Quiz the learner on their weak spots from the profile (recurring mistakes and forgotten words): ONE question per turn, such as filling a blank or translating a short ${cfg.native} sentence into ${cfg.target}. Give feedback after each answer, then ask the next question.`,
   roleplay: () => `Mode: SPARRING PARTNER. Stay in character for this scenario: ${cfg.scenario || 'a realistic everyday situation (say who you are in your first message)'}. Be realistic, not too easy: ask follow-ups or push back when answers are vague. Only break character to correct a mistake.`,
+  unit: () => {
+    const u = currentUnit();
+    if (!u) return MODES.chat();
+    const words = us => us.flatMap(x => x.items.map(i => i[0])).join(' | ');
+    const all = PATH[lang], before = all.slice(0, all.indexOf(u));
+    return `Mode: BEGINNER PATH ROLE-PLAY, unit "${u.title}" (goal: ${u.goal}). You play ${u.role}. The learner is a complete beginner who has just studied the unit's words. Speak ONLY ${cfg.target}${lang === 'pt' ? ' (European Portuguese from Portugal, never Brazilian)' : ''} using ONLY the vocabulary below, building every line from the UNIT WORDS (you may also reuse words from EARLIER UNITS, and names). Never use any other word. One or two very short sentences per turn, then ONE simple question the learner can answer with these words. If they are stuck, give ONE hint made of unit words. If they use a word outside the lists, accept it but steer back. After about 8 learner replies, wrap up warmly in ${cfg.native}, name the phrases they should review, and set "unit_done" to true.
+SMALL WORDS YOU MAY ALSO USE: ${FUNC[lang] || ''}
+UNIT WORDS: ${words([u])}
+EARLIER UNITS: ${words(before) || '(none)'}`;
+  },
   teachback: () => `Mode: LISTENER. Pick one grammar point or phrase from the learner's weak spots (or one suited to their level). Explain it in at most two sentences, then ask them to explain it back in their own words and use it in a sentence of their own. Grade strictly against what you taught and say exactly what they missed.`
 };
 
@@ -480,7 +502,7 @@ Always reply with ONLY a JSON object, no markdown fences, with these keys:
 - "translation": ${cfg.native} translation of your reply.
 - "correction": if the user's last message had mistakes, the corrected sentence in ${cfg.target} plus a one-line explanation in ${cfg.native}; otherwise "".
 - "mistakes": one entry per mistake in the user's last message, each {"wrong": the wrong words, "right": the right words, "tag": 2-4 word English name of the pattern, e.g. "noun gender", "verb conjugation", "word order", "wrong preposition"}; [] if none.
-- "vocab": up to 3 useful new words/phrases from your reply, each {"word": "...", "meaning": "..."} (meaning in ${cfg.native}).
+- "vocab": up to 3 useful new words/phrases from your reply, each {"word": "...", "meaning": "..."} (meaning in ${cfg.native}).${lang === 'de' ? ' ALWAYS put the article with a German noun: "der Tisch", never "Tisch".' : lang === 'pt' ? ' Put the article with a Portuguese noun: "a casa", "o pão".' : ''}
 - Only when the mode asks for them: "level_estimate", "goal_summary".
 If the user writes in ${cfg.native}, help them say it in ${cfg.target} and carry on.`;
 }
@@ -590,6 +612,10 @@ function renderAI(obj, fresh) {
       h.appendChild(p);
     }
     box.appendChild(h);
+  }
+  if (fresh && cfg.mode === 'unit') {   // role-play promised to stay inside the unit's words: say so when it did not
+    const x = unitStray(obj.reply || '');
+    if (x.length) box.appendChild(el('div', 'note', `Beyond this unit's words: ${x.join(', ')}`));
   }
   addMsg('ai', obj.reply, box);
   if (fresh && cfg.timed && obj.reply) startTimer();
@@ -942,15 +968,23 @@ function restoreLog() {
 // ---------- flashcards (Leitner boxes) ----------
 const DAYS = [0, 1, 3, 7, 16, 35];
 // type: vocab (word + meaning), fix (wrong sentence -> corrected one), say (pronunciation; back = "from: sentence")
-function addCard(front, back, type = 'vocab') {
-  if (cards.some(c => c.front === front)) return false;
-  cards.push({ front, back, type, box:0, miss:0, due:Date.now() });
+function addCard(front, back, type = 'vocab', unit) {
+  const have = cards.find(c => c.front === front);
+  if (have) { if (unit && !have.unit) have.unit = unit; return false; }   // already a card (it still counts for the unit)
+  cards.push({ front, back, type, box:0, miss:0, due:Date.now(), ...(unit ? { unit } : {}) });
   save('cards', cards); updateDue();
   return true;
 }
 function dueCards() { return cards.filter(c => c.due <= Date.now()); }
 function updateDue() { const n = dueCards().length; $('due').textContent = n ? `(${n})` : ''; }
 
+function tint(e) {   // German nouns: colour the article (der blue, die pink, das green) so gender sticks
+  const m = lang === 'de' && e.textContent.match(/^((?:Answer: )?)(der|die|das) (\S+)$/i);
+  if (!m) return;
+  e.textContent = m[1];
+  const a = el('span', 'art-' + m[2].toLowerCase(), m[2]);
+  e.append(a, ' ' + m[3]);
+}
 let current = null;
 function nextCard() {
   const box = $('cardbox');
@@ -964,13 +998,13 @@ function nextCard() {
   const v = cardView(current);
   box.innerHTML = `<p class="note" id="cask"></p><div class="big" id="cq"></div><div id="cbody"></div>`;
   $('cask').textContent = v.ask;
-  $('cq').textContent = v.q;
+  $('cq').textContent = v.q; tint($('cq'));
   const body = $('cbody');
   const grading = (ok, extra) => {   // after answering: show the answer and move on
     body.innerHTML = `<p id="cres"></p><p class="note" id="canswer"></p><p class="row" style="justify-content:center" id="cbtns"></p>`;
     $('cres').className = ok ? 'good' : 'bad';
     $('cres').textContent = ok ? '✓ Correct' + (extra || '') : '✗ Not quite';
-    $('canswer').textContent = v.kind === 'say' ? v.a : 'Answer: ' + v.a;
+    $('canswer').textContent = v.kind === 'say' ? v.a : 'Answer: ' + v.a; tint($('canswer'));
     const next = document.createElement('button');
     next.className = 'primary'; next.textContent = 'Next →';
     next.onclick = () => grade(ok);
@@ -1071,6 +1105,7 @@ function renderProgress() {
     return r;
   }) : [el('p', 'note', 'Nothing logged yet. As you chat, the tutor records each mistake and groups them into patterns here.')]));
   $('pgNotes').value = profile.notes;
+  renderPath();
 }
 $('pgGoal').onchange = () => { profile.goal = $('pgGoal').value.trim(); save('profile', profile); };
 $('pgNotes').onchange = () => { profile.notes = $('pgNotes').value.trim(); save('profile', profile); };
@@ -1118,6 +1153,69 @@ $('pgCardsBtn').onclick = () => {   // mistakes -> "fix this sentence" cards you
   }
   $('pgDiagStatus').textContent = n ? `Added ${n} cards — find them under Cards.` : 'No new mistakes to add.';
 };
+
+// ---------- Beginner Path ----------
+// A unit is complete when ALL its cards are added, at least 80% are "known" (answered correctly on two spaced reviews), and you have sent 6 role-play messages in it.
+const ROLE_TURNS = 6;
+const FUNC = {   // small grammar words the role-play partner may use besides the unit's vocabulary
+  de:'ich du Sie er sie es wir ihr ist sind bin bist haben habe hast hat ein eine einen einem einer nicht kein keine und oder aber ja nein was wie wo wer wann welche welcher das der die den dem in im am an auf zu zum zur mit für von bei nach mir mich dir dich Ihnen Ihr Ihre mein dein sehr auch hier da dann jetzt nur noch',
+  pt:'eu tu ele ela nós vocês eles elas é são sou és estou estás está um uma uns umas o a os as de do da em no na para por com e ou mas não sim que como onde quem quando qual quanto muito mais menos também aqui já'
+};
+const stem = w => w.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/ß/g, 'ss').slice(0, 4);
+function unitStray(text) {   // words in a tutor line that are not in the unit's vocabulary (earlier units and small grammar words are fine). A hint, not a grader.
+  const us = unitsHere(), u = currentUnit();
+  if (!us || !u) return [];
+  const ok = new Set([...us.slice(0, us.indexOf(u) + 1).flatMap(x => x.items.map(i => i[0])), FUNC[lang] || ''].join(' ').match(/[\p{L}]+/gu).map(stem));
+  const seen = new Set();
+  return (text.match(/[\p{L}]+/gu) || []).filter(w => { const s = stem(w); if (ok.has(s) || seen.has(s)) return false; seen.add(s); return true; });
+}
+const unitsHere = () => (typeof PATH !== 'undefined' && PATH[lang]) || null;
+function unitStatus(u) {
+  const mine = cards.filter(c => c.unit === u.id), need = Math.ceil(u.items.length * .8);
+  const known = mine.filter(c => c.box >= 2).length, turns = profile.path[u.id]?.turns || 0;
+  return { added:mine.length, total:u.items.length, known, need, turns, done:mine.length >= u.items.length && known >= need && turns >= ROLE_TURNS };
+}
+function currentUnit() {   // the unit picked for role-play, else the first one not finished
+  const us = unitsHere();
+  return us ? us.find(u => u.id === cfg.pathUnit) || us.find(u => !unitStatus(u).done) || us[0] : null;
+}
+function addUnitCards(u) {
+  let n = 0;
+  for (const [front, back] of u.items) if (addCard(front, back, 'vocab', u.id)) n++;
+  save(); updateDue(); renderPath();
+  return n;
+}
+function startUnit(u) {
+  if (busy) { $('pgPathNote').textContent = 'Wait for the tutor to finish answering first.'; return; }
+  cfg.mode = 'unit'; cfg.pathUnit = u.id; save();
+  $('mode').value = 'unit';
+  show('chat');
+  ask(`(Start the Beginner Path role-play for the unit "${u.title}" now.)`, true);
+}
+function renderPath() {
+  const us = unitsHere(), box = $('pgPath');
+  if (!us) { $('pgPathHead').textContent = '🧭 Beginner Path'; $('pgPathNote').textContent = `There is no Beginner Path for ${cfg.target} yet. Switch to German or Português (PT) at the top.`; box.replaceChildren(); return; }
+  const done = us.filter(u => unitStatus(u).done).length;
+  $('pgPathHead').textContent = `🧭 Beginner Path — ${done}/${us.length} units complete`;
+  $('pgPathNote').textContent = `Each unit: add its cards, learn them on the Cards tab, and practise in a role-play that only uses the unit's words. A unit counts as complete when all its cards are added, 80% are known (right on two spaced reviews) and you have sent ${ROLE_TURNS} role-play messages.`;
+  box.replaceChildren(...us.map(u => {
+    const s = unitStatus(u), row = el('div', 'unit'), head = el('div', '', `${s.done ? '✅' : u.icon} ${u.title}`);
+    head.style.fontWeight = '600';
+    const stats = el('div', 'note', `${s.added >= s.total ? 'Cards added ✓' : `Cards added ${s.added}/${s.total}`} · known ${s.known}/${s.total} (need ${s.need}) · role-play ${Math.min(s.turns, ROLE_TURNS)}/${ROLE_TURNS}`);
+    const goal = el('div', 'note', u.goal);
+    const btns = el('div', 'row');
+    const add = el('button', '', s.added >= s.total ? 'Cards added ✓' : `+ Add ${s.total - s.added} cards`);
+    add.disabled = s.added >= s.total;
+    add.onclick = () => addUnitCards(u);
+    const rp = el('button', 'primary', '🎭 Role-play');
+    rp.onclick = () => startUnit(u);
+    const prev = el('button', '', '👁 Words');
+    prev.onclick = () => { const l = row.querySelector('.words-list'); if (l) l.remove(); else { const d = el('div', 'note words-list', u.items.map(i => `${i[0]} — ${i[1]}`).join('\n')); d.style.whiteSpace = 'pre-line'; row.append(d); } };
+    btns.append(add, rp, prev);
+    row.append(head, goal, stats, btns);
+    return row;
+  }));
+}
 
 // ---------- init ----------
 function refreshUI() {

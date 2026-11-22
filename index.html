@@ -59,12 +59,24 @@
   .errrow { padding:6px 0; border-bottom:1px solid var(--line); font-size:15px; }
   .errrow small { color:var(--mute); display:block; }
   .good { color:var(--good); } .bad { color:var(--bad); }
+  .overlay { position:fixed; inset:0; background:var(--bg); z-index:10; display:flex; align-items:center; justify-content:center; padding:16px; overflow:auto; }
+  .overlay.hidden { display:none; }
   .langbar { flex-basis:100%; display:flex; gap:6px; flex-wrap:wrap; }
   .langbar button { padding:3px 12px; font-size:14px; }
   #timer { font-weight:600; color:var(--warn); margin:0 0 0 4px; }
 </style>
 </head>
 <body>
+<div id="who" class="overlay hidden">
+  <div class="card" style="width:100%;max-width:420px">
+    <h3 style="font-size:22px">Who's learning?</h3>
+    <div id="whoList"></div>
+    <label>Someone new</label>
+    <div class="row"><input id="whoName" placeholder="Name" maxlength="30"><button id="whoAdd" class="primary">Add</button></div>
+    <p id="whoMsg" class="err"></p>
+    <p><button id="whoCancel">Cancel</button></p>
+  </div>
+</div>
 <header>
   <h1><img src="logo.svg" alt="" width="28" height="28" style="vertical-align:-7px;margin-right:8px;border-radius:7px">Lingo Tutor</h1>
   <button id="tab-chat" class="active">Chat</button>
@@ -110,8 +122,10 @@
         <option value="claude-sonnet-5-5">Sonnet 5.5 (smarter)</option>
       </select>
       <p><button id="save" class="primary">Save</button> <button id="reset">Clear chat</button></p>
-      <label>Backup (chat, cards, settings — not your API key)</label>
+      <label>Backup of this person (chats, cards, settings — not your API key)</label>
       <p><button id="export">Export</button> <label style="display:inline"><span class="btn" style="border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer;color:var(--ink);font-size:16px">Import</span><input id="import" type="file" accept="application/json" hidden></label></p>
+      <label>People on this PC</label>
+      <p><button id="removePerson">Remove this person…</button></p>
     </div>
   </section>
 
@@ -210,7 +224,7 @@ const newProfile = () => ({ goal:'', plan:[], notes:'', mistakes:[], turns:[], d
 const newLang = target => ({ target, history:[], cards:[], profile:newProfile(), prefs:{ ...LANG_DEFAULTS } });
 
 function migrate(d) {   // anything we ever saved -> current format
-  if (d && d.v >= 1) return d;
+  if (d && (d.v >= 1 || d.langs)) return d;   // already per-language
   d = d || {};
   // oldest format: one language, everything at the top. File it all under the language it was in.
   const c = d.cfg || {}, id = langId(c.target) || 'de', { target, level, scenario, mode, key, ...shared } = c;
@@ -218,68 +232,83 @@ function migrate(d) {   // anything we ever saved -> current format
     profile:Object.assign(newProfile(), d.profile), prefs:{ level:level || 'Beginner', scenario:scenario || '', mode:mode || 'chat' } } } };
 }
 
-let store = { v:1, lang:'', cfg:{}, langs:{} }, lang = '';
+// db = { v:2, people:{ <id>:{ name, lang, cfg, langs } } }. `store` is the person using this device right now (db.people[who]).
+// Each device remembers who it is; the data for everyone lives on the PC in data.json (no passwords: this is not private between people).
+const isEmpty = d => !d || !(d.v || Object.keys(d.cfg || {}).length || (d.history || []).length || (d.cards || []).length || Object.keys(d.profile || {}).length || d.langs || d.people);
+function migrateDb(d) {
+  if (d && d.v >= 2) return d;
+  if (isEmpty(d)) return { v:2, people:{} };
+  const { v, ...p } = migrate(d);   // everything saved before there were people belongs to Quinn
+  return { v:2, people:{ quinn:{ name:'Quinn', ...p } } };
+}
+let db = { v:2, people:{} }, who = '', store = null, lang = '';
 let cfg = Object.assign({}, DEFAULTS, { key: localStorage.getItem('apikey') || load('cfg', {}).key || '' });
 let history = [], cards = [], profile = newProfile();   // the ACTIVE language's chat / cards / profile (the same objects live in store.langs[lang])
 let busy = false;
 
+function ensureLangs(p) { p.cfg ||= {}; p.langs ||= {}; for (const [id, name] of Object.entries(KNOWN)) p.langs[id] ||= newLang(name); }
+function enterPerson(id) {   // make a person the one using this device
+  who = id; store = db.people[id]; ensureLangs(store);
+  try { localStorage.setItem('who', id); } catch {}
+  cfg = Object.assign({}, DEFAULTS, store.cfg, { key:cfg.key });
+  enterLang([localStorage.getItem('lang:' + id), store.lang, 'de'].find(l => l && store.langs[l]));   // each device keeps its own active language
+}
 function enterLang(id) {   // make a language the active one
   const L = store.langs[id];
   lang = id;
   history = L.history = L.history || []; cards = L.cards = L.cards || [];
   profile = L.profile = Object.assign(newProfile(), L.profile);
   Object.assign(cfg, LANG_DEFAULTS, L.prefs, { target:L.target });
-  try { localStorage.setItem('lang', id); } catch {}
+  try { localStorage.setItem('lang:' + who, id); } catch {}
 }
 function flush() {   // copy what is on screen back into the store
-  if (!lang) return;
+  if (!store || !lang) return;
   const { key, target, level, scenario, mode, ...shared } = cfg;
-  store.v = 1; store.lang = lang; store.cfg = shared;
+  store.lang = lang; store.cfg = shared;
   Object.assign(store.langs[lang] ||= newLang(target), { target, history, cards, profile, prefs:{ level, scenario, mode } });
 }
 function save() {   // (callers pass a name and value out of habit; everything is saved together)
+  if (!store) return;
   flush();
-  try { localStorage.setItem('store', JSON.stringify(store)); localStorage.setItem('apikey', cfg.key || ''); } catch {}
+  try { localStorage.setItem('db', JSON.stringify(db)); localStorage.setItem('apikey', cfg.key || ''); } catch {}
   pushSoon();
 }
 function snapshot() { flush(); return store; }   // the API key is never in the store: it stays on this device
+async function putPerson(id, body) {
+  const r = await fetch('/data/' + id, { method:'PUT', body:JSON.stringify(body || db.people[id]) });
+  if (r.status === 409) $('status').textContent = 'This page is out of date, so nothing was saved. Reload it.';
+  return r.ok;
+}
+function pushNow() { clearTimeout(pushTimer); if (SYNC && who && store) putPerson(who, snapshot()).catch(() => {}); }
 function pushSoon() {
-  if (!SYNC) return;
+  if (!SYNC || !who) return;
   clearTimeout(pushTimer);
-  pushTimer = setTimeout(async () => {
-    try {
-      const r = await fetch('/data', { method:'PUT', body:JSON.stringify(snapshot()) });
-      if (r.status === 409) $('status').textContent = 'This page is out of date, so nothing was saved. Reload it.';
-    } catch {}
-  }, 300);
+  pushTimer = setTimeout(pushNow, 300);
 }
 function applyData(d) {
-  store = migrate(d);
-  for (const [id, name] of Object.entries(KNOWN)) store.langs[id] ||= newLang(name);
-  const key = cfg.key;
-  cfg = Object.assign({}, DEFAULTS, store.cfg, { key });
-  const mine = [lang, localStorage.getItem('lang'), store.lang, 'de'].find(id => id && store.langs[id]);   // each device keeps its own active language
-  enterLang(mine);
-  try { localStorage.setItem('store', JSON.stringify(store)); } catch {}
+  db = migrateDb(d);
+  for (const p of Object.values(db.people)) ensureLangs(p);
+  const id = [who, localStorage.getItem('who')].find(i => i && db.people[i]);
+  if (id) enterPerson(id); else { who = ''; store = null; }   // not chosen on this device yet (or removed elsewhere): ask who is learning
+  try { localStorage.setItem('db', JSON.stringify(db)); } catch {}
 }
 async function pull() {
   try {
     const d = await (await fetch('/data', { cache:'no-store' })).json();
-    if (d.v || d.cards || d.history || d.cfg) {
-      applyData(d);
-      if (!d.v) save();   // an older save: write it back in the new format
-      return true;
-    }
-    pushSoon();   // server is empty: seed it from this device
+    if (d.v >= 2) { applyData(d); return true; }
+    if (isEmpty(d)) { if (store) putPerson(who).catch(() => {}); return false; }   // nothing on the PC yet: seed it from this device
+    applyData(d);   // an older save: it is now Quinn's; write it back in the new shape
+    for (const id of Object.keys(db.people)) await putPerson(id);
+    return true;
   } catch {}
   return false;
 }
-applyData(load('store', null) || { cfg:load('cfg', {}), history:load('history', []), cards:load('cards', []), profile:load('profile', {}) });
+applyData(load('db', null) || load('store', null) || { cfg:load('cfg', {}), history:load('history', []), cards:load('cards', []), profile:load('profile', {}) });
 
 // ---------- languages ----------
 const labelOf = id => SHORT[id] || store.langs[id]?.target || id;
 function renderLangBar() {
-  const ids = [...new Set([...Object.keys(KNOWN), ...Object.keys(store.langs)])];
+  const ids = store ? [...new Set([...Object.keys(KNOWN), ...Object.keys(store.langs)])] : [];
   const bar = $('langbar');
   bar.replaceChildren(...ids.map(id => {
     const b = el('button', id === lang ? 'active' : '', labelOf(id));
@@ -288,20 +317,73 @@ function renderLangBar() {
   }));
   const add = el('button', '', '＋'); add.title = 'Learn another language';
   add.onclick = () => { const n = (prompt('Which language do you want to add?') || '').trim(); if (n) switchTo(langId(n), n); };
-  bar.append(add);
+  const me = el('button', '', '👤 ' + (store?.name || '')); me.title = "Who's learning?"; me.style.marginLeft = 'auto';
+  me.onclick = showWho;
+  bar.append(add, me);
 }
+function stopActivity() { stopRec(); stopTimer(); talkMode = false; syncTalk(); player.pause(); if ('speechSynthesis' in window) speechSynthesis.cancel(); }
 function switchTo(id, name) {   // false if it could not switch
   if (!id) return false;
   if (id === lang) { if (name) { cfg.target = name; save(); } return true; }
   if (busy) { $('status').textContent = 'Wait for the tutor to finish answering, then switch.'; return false; }
   flush();
   if (!store.langs[id]) store.langs[id] = newLang(name || KNOWN[id] || id);
-  stopRec(); stopTimer(); talkMode = false; syncTalk(); player.pause(); if ('speechSynthesis' in window) speechSynthesis.cancel();
+  stopActivity();
   enterLang(id);
   save(); refreshUI();
   if (!history.length) greet();
   return true;
 }
+
+// ---------- people ("Who's learning?") ----------
+function showWho() {
+  const list = $('whoList');
+  list.replaceChildren(...Object.entries(db.people).map(([id, p]) => {
+    const b = el('button', id === who ? 'active' : '', p.name);
+    b.style.cssText = 'display:block;width:100%;margin:6px 0;padding:12px;font-size:18px;text-align:left';
+    b.onclick = () => choosePerson(id);
+    return b;
+  }));
+  if (!Object.keys(db.people).length) list.append(el('p', 'note', 'Nobody yet. Add your name to begin.'));
+  $('whoCancel').classList.toggle('hidden', !store);
+  $('whoName').value = '';
+  $('who').classList.remove('hidden');
+}
+function choosePerson(id) {
+  if (busy) { $('whoMsg').textContent = 'Wait for the tutor to finish answering, then switch.'; return; }
+  $('whoMsg').textContent = '';
+  if (store) { save(); pushNow(); }   // keep what the previous person did, before the next one takes over
+  stopActivity();
+  enterPerson(id);
+  $('who').classList.add('hidden');
+  refreshUI(); show(llmReady() ? 'chat' : 'settings'); syncAuto();
+  if (!history.length && llmReady()) greet();
+}
+function addPerson() {
+  const name = $('whoName').value.trim().slice(0, 30);
+  if (!name) { $('whoMsg').textContent = 'Type a name first.'; return; }
+  if (Object.values(db.people).some(p => p.name.toLowerCase() === name.toLowerCase())) { $('whoMsg').textContent = 'Someone with that name already exists.'; return; }
+  const base = name.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'person';
+  let id = base, n = 2;
+  while (db.people[id]) id = base + '-' + n++;
+  db.people[id] = { name, lang:'de', cfg:{}, langs:{} };
+  ensureLangs(db.people[id]);
+  choosePerson(id);
+  putPerson(id).catch(() => {});
+}
+$('whoAdd').onclick = addPerson;
+$('whoName').addEventListener('keydown', e => { if (e.key === 'Enter') addPerson(); });
+$('whoCancel').onclick = () => $('who').classList.add('hidden');
+$('removePerson').onclick = async () => {
+  if (Object.keys(db.people).length < 2) { $('status').textContent = "You can't remove the only person."; return; }
+  const name = store.name;
+  if ((prompt(`This permanently deletes ${name}'s chats, cards and progress from this PC. Type their name to confirm:`) || '').trim() !== name) return;
+  const gone = who;
+  try { if (SYNC) await fetch('/data/' + gone, { method:'DELETE' }); } catch {}
+  delete db.people[gone]; store = null; who = '';
+  try { localStorage.removeItem('who'); localStorage.setItem('db', JSON.stringify(db)); } catch {}
+  showWho();
+};
 
 // ---------- tabs ----------
 function show(tab) {
@@ -1048,13 +1130,16 @@ function refreshUI() {
 }
 (async function init() {
   if (SYNC) { await pull(); try { voice = await (await fetch('/voice')).json(); } catch {} }
-  fillSettings(); updateDue(); syncAuto(); syncTimed(); renderLangBar();
-  if (!llmReady()) show('settings');
-  else if (history.length) restoreLog();
-  else greet();
+  if (!store) { renderLangBar(); showWho(); }   // first time on this device: who is learning?
+  else {
+    fillSettings(); updateDue(); syncAuto(); syncTimed(); renderLangBar();
+    if (!llmReady()) show('settings');
+    else if (history.length) restoreLog();
+    else greet();
+  }
   // pick up changes made on another device when you come back to this tab
   document.addEventListener('visibilitychange', async () => {
-    if (SYNC && !document.hidden && !busy && !wantListen && await pull()) { refreshUI(); syncAuto(); }
+    if (SYNC && !document.hidden && !busy && !wantListen && store && await pull()) { if (store) { refreshUI(); syncAuto(); } else showWho(); }
   });
 })();
 
@@ -1066,7 +1151,13 @@ $('export').onclick = () => {
   a.click();
 };
 $('import').onchange = async e => {
-  try { applyData(JSON.parse(await e.target.files[0].text())); save(); refreshUI(); show('chat'); }
+  try {   // replaces the data of the person using this device (a backup of one person, or of everyone: then it takes their entry)
+    let d = JSON.parse(await e.target.files[0].text());
+    if (d.people) d = d.people[who] || Object.values(d.people)[0];
+    const p = migrate(d); delete p.v;
+    db.people[who] = Object.assign(p, { name:store.name });
+    applyData(db); save(); refreshUI(); show('chat');
+  }
   catch { $('status').textContent = 'That file is not a valid backup.'; }
   e.target.value = '';
 };

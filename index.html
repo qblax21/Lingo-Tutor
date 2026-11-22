@@ -59,6 +59,8 @@
   .errrow { padding:6px 0; border-bottom:1px solid var(--line); font-size:15px; }
   .errrow small { color:var(--mute); display:block; }
   .good { color:var(--good); } .bad { color:var(--bad); }
+  .langbar { flex-basis:100%; display:flex; gap:6px; flex-wrap:wrap; }
+  .langbar button { padding:3px 12px; font-size:14px; }
   #timer { font-weight:600; color:var(--warn); margin:0 0 0 4px; }
 </style>
 </head>
@@ -70,6 +72,7 @@
   <button id="tab-pron">Pronounce</button>
   <button id="tab-progress">Progress</button>
   <button id="tab-settings">Settings</button>
+  <div id="langbar" class="langbar"></div>
 </header>
 <main>
   <section id="view-settings" class="hidden">
@@ -85,10 +88,10 @@
         <option value="anthropic">Anthropic API — paid</option>
       </select>
       <label>Ollama model (run <code>ollama pull</code> on it first)</label>
-      <input id="ollamaModel" placeholder="qwen2.5:7b">
+      <input id="ollamaModel" placeholder="qwen2.5:14b">
       <label>Anthropic API key (only for the paid option; stored in this browser)</label>
       <input id="key" type="password" placeholder="sk-ant-...">
-      <label>I want to learn</label>
+      <label>I want to learn (typing another language switches to it; each language has its own chat, cards and progress)</label>
       <input id="target" placeholder="e.g. Spanish">
       <label>My language</label>
       <input id="native" placeholder="e.g. English">
@@ -184,40 +187,121 @@ const $ = id => document.getElementById(id);
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const SYNC = location.protocol.startsWith('http');   // served by server.py -> keep data on the PC
 let pushTimer;
-const save = (k, v) => { localStorage.setItem(k, JSON.stringify(v)); pushSoon(); };
-function snapshot() { const { key, ...safe } = cfg; return { cfg:safe, history, cards, profile }; }   // API key never leaves the device
+
+// ---- what is saved ----
+// store = { v:1, lang, cfg:{shared settings}, langs:{ de:{ target, history, cards, profile, prefs:{level,scenario,mode} }, pt:{...} } }
+// Everything you learn (chat, cards, mistakes, plan, streak) lives under ONE language, so German and Portuguese never mix.
+const DEFAULTS = { mode:'chat', reveal:'tap', timed:false, voiceEngine:'local', autoSend:true, pauseSecs:3, provider:'ollama', ollamaModel:'qwen2.5:14b', key:'', target:'', native:'English', level:'Beginner', scenario:'', model:'claude-haiku-5-5' };
+const LANG_DEFAULTS = { level:'Beginner', scenario:'', mode:'chat' };   // settings that belong to one language (plus its target name)
+const KNOWN = { de:'German', pt:'European Portuguese' };               // always offered in the quick switch
+const SHORT = { de:'German', pt:'Português (PT)' };
+const ALIAS = [['german','de'],['deutsch','de'],['aleman','de'],['alemao','de'],['portugu','pt'],['spanish','es'],['espanol','es'],['french','fr'],['francais','fr'],
+  ['frances','fr'],['italian','it'],['italiano','it'],['dutch','nl'],['nederlands','nl'],['japanese','ja'],['korean','ko'],['chinese','zh'],['mandarin','zh'],
+  ['russian','ru'],['swedish','sv'],['polish','pl'],['turkish','tr'],['greek','el'],['arabic','ar'],['hindi','hi']];
+function langId(name) {   // "German", "Deutsch", "Europeu Portugues", "pt-PT" ... -> 'de', 'pt'; Brazilian is its own language ('pt-br')
+  const s = String(name || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+  if (!s) return '';
+  if (/braz/.test(s)) return 'pt-br';
+  if (/^[a-z]{2}([-_][a-z]{2})?$/.test(s)) return s.slice(0, 2);
+  const a = ALIAS.find(([k]) => s.includes(k));
+  return a ? a[1] : s.replace(/[^a-z]+/g, '-').replace(/^-|-$/g, '') || 'x';
+}
+const newProfile = () => ({ goal:'', plan:[], notes:'', mistakes:[], turns:[], days:[] });
+const newLang = target => ({ target, history:[], cards:[], profile:newProfile(), prefs:{ ...LANG_DEFAULTS } });
+
+function migrate(d) {   // anything we ever saved -> current format
+  if (d && d.v >= 1) return d;
+  d = d || {};
+  // oldest format: one language, everything at the top. File it all under the language it was in.
+  const c = d.cfg || {}, id = langId(c.target) || 'de', { target, level, scenario, mode, key, ...shared } = c;
+  return { v:1, lang:id, cfg:shared, langs:{ [id]:{ target:target || KNOWN[id] || id, history:d.history || [], cards:d.cards || [],
+    profile:Object.assign(newProfile(), d.profile), prefs:{ level:level || 'Beginner', scenario:scenario || '', mode:mode || 'chat' } } } };
+}
+
+let store = { v:1, lang:'', cfg:{}, langs:{} }, lang = '';
+let cfg = Object.assign({}, DEFAULTS, { key: localStorage.getItem('apikey') || load('cfg', {}).key || '' });
+let history = [], cards = [], profile = newProfile();   // the ACTIVE language's chat / cards / profile (the same objects live in store.langs[lang])
+let busy = false;
+
+function enterLang(id) {   // make a language the active one
+  const L = store.langs[id];
+  lang = id;
+  history = L.history = L.history || []; cards = L.cards = L.cards || [];
+  profile = L.profile = Object.assign(newProfile(), L.profile);
+  Object.assign(cfg, LANG_DEFAULTS, L.prefs, { target:L.target });
+  try { localStorage.setItem('lang', id); } catch {}
+}
+function flush() {   // copy what is on screen back into the store
+  if (!lang) return;
+  const { key, target, level, scenario, mode, ...shared } = cfg;
+  store.v = 1; store.lang = lang; store.cfg = shared;
+  Object.assign(store.langs[lang] ||= newLang(target), { target, history, cards, profile, prefs:{ level, scenario, mode } });
+}
+function save() {   // (callers pass a name and value out of habit; everything is saved together)
+  flush();
+  try { localStorage.setItem('store', JSON.stringify(store)); localStorage.setItem('apikey', cfg.key || ''); } catch {}
+  pushSoon();
+}
+function snapshot() { flush(); return store; }   // the API key is never in the store: it stays on this device
 function pushSoon() {
   if (!SYNC) return;
   clearTimeout(pushTimer);
-  pushTimer = setTimeout(() => fetch('/data', { method:'PUT', body:JSON.stringify(snapshot()) }).catch(() => {}), 300);
+  pushTimer = setTimeout(async () => {
+    try {
+      const r = await fetch('/data', { method:'PUT', body:JSON.stringify(snapshot()) });
+      if (r.status === 409) $('status').textContent = 'This page is out of date, so nothing was saved. Reload it.';
+    } catch {}
+  }, 300);
 }
 function applyData(d) {
-  if (d.cfg) cfg = Object.assign(cfg, d.cfg, { key:cfg.key });
-  if (d.history) history = d.history;
-  if (d.cards) cards = d.cards;
-  if (d.profile) profile = Object.assign(profile, d.profile);
-  localStorage.setItem('profile', JSON.stringify(profile));
-  localStorage.setItem('cfg', JSON.stringify(cfg));
-  localStorage.setItem('history', JSON.stringify(history));
-  localStorage.setItem('cards', JSON.stringify(cards));
+  store = migrate(d);
+  for (const [id, name] of Object.entries(KNOWN)) store.langs[id] ||= newLang(name);
+  const key = cfg.key;
+  cfg = Object.assign({}, DEFAULTS, store.cfg, { key });
+  const mine = [lang, localStorage.getItem('lang'), store.lang, 'de'].find(id => id && store.langs[id]);   // each device keeps its own active language
+  enterLang(mine);
+  try { localStorage.setItem('store', JSON.stringify(store)); } catch {}
 }
 async function pull() {
   try {
     const d = await (await fetch('/data', { cache:'no-store' })).json();
-    if (d.cards || d.history) { applyData(d); return true; }
+    if (d.v || d.cards || d.history || d.cfg) {
+      applyData(d);
+      if (!d.v) save();   // an older save: write it back in the new format
+      return true;
+    }
     pushSoon();   // server is empty: seed it from this device
   } catch {}
   return false;
 }
+applyData(load('store', null) || { cfg:load('cfg', {}), history:load('history', []), cards:load('cards', []), profile:load('profile', {}) });
 
-let cfg = Object.assign(
-  { mode:'chat', reveal:'tap', timed:false, voiceEngine:'local', autoSend:true, pauseSecs:3, provider:'ollama', ollamaModel:'qwen2.5:7b', key:'', target:'', native:'English', level:'Beginner', scenario:'', model:'claude-haiku-5-5' },
-  load('cfg', {}));
-let history = load('history', []);   // {role, content} for the API
-let cards = load('cards', []);       // {front, back, box, due, miss, type: vocab|fix|say}
-// What the tutor knows about you. Stays on the PC (data.json) with your cards.
-let profile = Object.assign({ goal:'', plan:[], notes:'', mistakes:[], turns:[], days:[] }, load('profile', {}));
-let busy = false;
+// ---------- languages ----------
+const labelOf = id => SHORT[id] || store.langs[id]?.target || id;
+function renderLangBar() {
+  const ids = [...new Set([...Object.keys(KNOWN), ...Object.keys(store.langs)])];
+  const bar = $('langbar');
+  bar.replaceChildren(...ids.map(id => {
+    const b = el('button', id === lang ? 'active' : '', labelOf(id));
+    b.onclick = () => switchTo(id);
+    return b;
+  }));
+  const add = el('button', '', '＋'); add.title = 'Learn another language';
+  add.onclick = () => { const n = (prompt('Which language do you want to add?') || '').trim(); if (n) switchTo(langId(n), n); };
+  bar.append(add);
+}
+function switchTo(id, name) {   // false if it could not switch
+  if (!id) return false;
+  if (id === lang) { if (name) { cfg.target = name; save(); } return true; }
+  if (busy) { $('status').textContent = 'Wait for the tutor to finish answering, then switch.'; return false; }
+  flush();
+  if (!store.langs[id]) store.langs[id] = newLang(name || KNOWN[id] || id);
+  stopRec(); stopTimer(); talkMode = false; syncTalk(); player.pause(); if ('speechSynthesis' in window) speechSynthesis.cancel();
+  enterLang(id);
+  save(); refreshUI();
+  if (!history.length) greet();
+  return true;
+}
 
 // ---------- tabs ----------
 function show(tab) {
@@ -235,15 +319,18 @@ $('tab-pron').onclick = () => show('pron');
 $('tab-settings').onclick = () => show('settings');
 
 // ---------- settings ----------
-const formKeys = () => Object.keys(cfg).filter(k => $(k) && $(k).tagName !== 'BUTTON');   // autoSend/pauseSecs live on the chat screen
-function fillSettings() { for (const k of formKeys()) $(k).value = cfg[k]; }
+const formKeys = () => Object.keys(cfg).filter(k => $(k) && $(k).tagName !== 'BUTTON' && k !== 'target');   // autoSend/pauseSecs live on the chat screen
+function fillSettings() { for (const k of formKeys()) $(k).value = cfg[k]; $('target').value = cfg.target; }
 $('save').onclick = () => {
-  for (const k of formKeys()) cfg[k] = $(k).value.trim();
-  save('cfg', cfg);
+  const form = Object.fromEntries(formKeys().map(k => [k, $(k).value.trim()])), want = $('target').value.trim();
+  if (want && langId(want) !== lang) { if (!switchTo(langId(want), want)) return; }   // typing another language here switches to it
+  else if (want) cfg.target = want;
+  Object.assign(cfg, form);
+  save();
   show('chat');
-  if (!history.length) greet();
+  if (!history.length && !busy) greet();
 };
-$('reset').onclick = () => { history = []; save('history', history); $('log').innerHTML = ''; greet(); show('chat'); };
+$('reset').onclick = () => { if (!confirm(`Clear the ${cfg.target} chat? (Your cards and progress stay.)`)) return; history = []; save(); $('log').innerHTML = ''; greet(); show('chat'); };
 
 // ---------- chat ----------
 // ---------- what the tutor knows about you ----------
@@ -952,16 +1039,16 @@ $('pgCardsBtn').onclick = () => {   // mistakes -> "fix this sentence" cards you
 
 // ---------- init ----------
 function refreshUI() {
-  fillSettings(); updateDue();
+  fillSettings(); updateDue(); renderLangBar();
   $('log').innerHTML = '';
   restoreLog();
-  syncTimed();
+  syncTimed(); syncAuto();
   if (!$('view-cards').classList.contains('hidden')) nextCard();
   if (!$('view-progress').classList.contains('hidden')) renderProgress();
 }
 (async function init() {
   if (SYNC) { await pull(); try { voice = await (await fetch('/voice')).json(); } catch {} }
-  fillSettings(); updateDue(); syncAuto(); syncTimed();
+  fillSettings(); updateDue(); syncAuto(); syncTimed(); renderLangBar();
   if (!llmReady()) show('settings');
   else if (history.length) restoreLog();
   else greet();
@@ -979,7 +1066,7 @@ $('export').onclick = () => {
   a.click();
 };
 $('import').onchange = async e => {
-  try { applyData(JSON.parse(await e.target.files[0].text())); pushSoon(); refreshUI(); show('chat'); }
+  try { applyData(JSON.parse(await e.target.files[0].text())); save(); refreshUI(); show('chat'); }
   catch { $('status').textContent = 'That file is not a valid backup.'; }
   e.target.value = '';
 };

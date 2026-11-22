@@ -3,3 +3,7 @@ data.tmp
 __pycache__/
 voice-venv/
 voices/
+data.backup-*.json
+data.bak
+server.err
+server.out

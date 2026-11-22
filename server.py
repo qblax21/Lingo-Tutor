@@ -9,6 +9,17 @@ PORT = int(os.environ.get("LINGO_PORT", 8090))
 OLLAMA = "http://127.0.0.1:11434"
 HTML = Path(__file__).with_name("index.html")
 DATA = Path(os.environ.get("LINGO_DATA") or Path(__file__).with_name("data.json"))  # your cards, chat and settings; git-ignored
+_datalock = threading.Lock()
+
+
+def _backup():
+    """Keep the previous data.json as data.bak, at most once an hour, so a bad save can be undone by hand."""
+    import shutil, time
+    bak = DATA.with_suffix(".bak")
+    if DATA.exists() and (not bak.exists() or time.time() - bak.stat().st_mtime > 3600):
+        shutil.copyfile(DATA, bak)
+
+
 STATIC = {
     "index.html": "text/html; charset=utf-8",
     "logo.svg": "image/svg+xml",
@@ -162,12 +173,21 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(413, b'{"error":"too large"}')
         body = self.rfile.read(n)
         try:
-            json.loads(body)
+            new = json.loads(body)
         except ValueError:
             return self._send(400, b'{"error":"bad json"}')
-        tmp = DATA.with_suffix(".tmp")
-        tmp.write_bytes(body)
-        tmp.replace(DATA)  # atomic, so a crash can't leave half a file
+        with _datalock:
+            try:
+                old = json.loads(DATA.read_bytes()) if DATA.exists() else {}
+            except ValueError:
+                old = {}
+            if old.get("v") and not (isinstance(new, dict) and new.get("v")):
+                # a page that still has the old code would overwrite per-language data with the old single-language shape
+                return self._send(409, b'{"error":"outdated page, reload it"}')
+            _backup()
+            tmp = DATA.with_suffix(".tmp")
+            tmp.write_bytes(body)
+            tmp.replace(DATA)  # atomic, so a crash can't leave half a file
         self._send(200, b"{}")
 
     def do_POST(self):

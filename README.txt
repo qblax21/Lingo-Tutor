@@ -37,6 +37,13 @@ explains what to do when one is down. Tap a dot to see all three messages.
 - Beginner Path (Progress tab): 10 units each for German and European Portuguese, about 15 words/phrases per
   unit, added as cards, plus a role-play that sticks to the unit's words.
 
+--- Optional: Claude Haiku for two jobs ---
+Everything runs on the local model, except "Make my study plan" and "Find the root causes" (Progress tab):
+if you paste an Anthropic API key in Settings, those two use Claude Haiku 5.5 (a fraction of a cent each).
+The buttons show the estimated cost, and the status line shows the real tokens and cost after each call.
+Settings > "Study plan and root causes" can switch this off. The key stays in this browser only, so a device
+without the key uses the local model. If the Haiku call fails, the local model does it instead.
+
 --- How the tutor teaches (learning-science principles) ---
 People remember what they PRODUCE (recall, explain, speak), not what they read. So:
 - The tutor hints before it answers, keeps its turns short, and asks you to reuse corrected patterns later.

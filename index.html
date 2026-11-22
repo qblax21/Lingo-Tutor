@@ -114,6 +114,11 @@
       <input id="ollamaModel" placeholder="qwen2.5:14b">
       <label>Anthropic API key (only for the paid option; stored in this browser)</label>
       <input id="key" type="password" placeholder="sk-ant-...">
+      <label>Study plan and root causes (Progress tab) — these two judge better with a stronger model</label>
+      <select id="premium">
+        <option value="on">Use Claude Haiku when an API key is set (a fraction of a cent per call, shown on the button; sends your goal and mistakes to Anthropic)</option>
+        <option value="off">Always use the local model (free, nothing leaves the PC)</option>
+      </select>
       <label>I want to learn (typing another language switches to it; each language has its own chat, cards and progress)</label>
       <input id="target" placeholder="e.g. Spanish">
       <label>My language</label>
@@ -223,7 +228,7 @@ let pushTimer;
 // ---- what is saved ----
 // store = { v:1, lang, cfg:{shared settings}, langs:{ de:{ target, history, cards, profile, prefs:{level,scenario,mode} }, pt:{...} } }
 // Everything you learn (chat, cards, mistakes, plan, streak) lives under ONE language, so German and Portuguese never mix.
-const DEFAULTS = { mode:'chat', reveal:'tap', timed:false, voiceEngine:'local', autoSend:true, pauseSecs:3, provider:'ollama', ollamaModel:'qwen2.5:14b', key:'', target:'', native:'English', level:'Beginner', scenario:'', model:'claude-haiku-5-5' };
+const DEFAULTS = { premium:'on', mode:'chat', reveal:'tap', timed:false, voiceEngine:'local', autoSend:true, pauseSecs:3, provider:'ollama', ollamaModel:'qwen2.5:14b', key:'', target:'', native:'English', level:'Beginner', scenario:'', model:'claude-haiku-5-5' };
 const LANG_DEFAULTS = { level:'Beginner', scenario:'', mode:'chat', pathUnit:'' };   // settings that belong to one language (plus its target name)
 const KNOWN = { de:'German', pt:'European Portuguese' };               // always offered in the quick switch
 const SHORT = { de:'German', pt:'Português (PT)' };
@@ -532,16 +537,42 @@ async function callLLM(sys, messages, json = true) {
     if (!res.ok) throw new Error(data.error || res.statusText);
     return data.message.content;
   }
+  return anthropicCall(sys, messages, cfg.model, 900);
+}
+const llmReady = () => !((cfg.provider === 'anthropic' && !cfg.key) || !cfg.target);
+
+// ---- Claude Haiku for the two judgment-heavy jobs (study plan, root causes) when an API key is set; the local model does everything else ----
+const PRICES = { 'claude-haiku-5-5':{ name:'Claude Haiku 5.5', in:0.10, out:0.50 }, 'claude-sonnet-5-5':{ name:'Claude Sonnet 5.5', in:2, out:10 } };   // $ per million tokens (prompts up to 100K tokens)
+const HAIKU = 'claude-haiku-5-5';
+let lastCall = null, fallbackNote = '';   // what the latest paid call used and cost
+const money = x => '$' + (x < 0.01 ? x.toFixed(4) : x.toFixed(3));
+const premiumOn = () => cfg.premium !== 'off' && !!cfg.key;
+function estCost(promptText, outTokens) {   // rough: about 3.5 characters per token, plus the output we expect
+  const p = PRICES[HAIKU];
+  return (Math.ceil(promptText.length / 3.5) * p.in + outTokens * p.out) / 1e6;
+}
+async function anthropicCall(sys, messages, model, maxTokens, extra = {}) {
   const res = await fetch('https://api.anthropic.com/v1/messages', {
     method:'POST',
     headers:{ 'content-type':'application/json', 'x-api-key':cfg.key, 'anthropic-version':'2023-06-01', 'anthropic-dangerous-direct-browser-access':'true' },
-    body: JSON.stringify({ model:cfg.model, max_tokens:900, system:sys, messages })
+    body: JSON.stringify({ model, max_tokens:maxTokens, system:sys, messages, ...extra })
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error?.message || res.statusText);
+  const p = PRICES[model] || { name:model, in:0, out:0 }, u = data.usage || {};
+  lastCall = { name:p.name, inTok:u.input_tokens || 0, outTok:u.output_tokens || 0 };
+  lastCall.cost = (lastCall.inTok * p.in + lastCall.outTok * p.out) / 1e6;
   return data.content.map(b => b.text || '').join('');
 }
-const llmReady = () => !((cfg.provider === 'anthropic' && !cfg.key) || !cfg.target);
+async function callPremium(sys, messages, maxTokens = 1500) {   // Haiku if allowed, else (or if it fails) the local model
+  lastCall = null; fallbackNote = '';
+  if (premiumOn()) {
+    try { return await anthropicCall(sys, messages, HAIKU, maxTokens, { thinking:{ type:'disabled' } }); }   // plain JSON out: no reasoning tokens to pay for
+    catch (e) { fallbackNote = ` Claude Haiku failed (${e.message}), so the local model did it.`; lastCall = null; }
+  }
+  return callLLM(sys, messages, true);
+}
+const usageNote = () => (lastCall ? ` Used ${lastCall.name}: ${lastCall.inTok} in / ${lastCall.outTok} out tokens, cost ${money(lastCall.cost)}.` : ' Used the local model (free).') + fallbackNote;
 
 function addMsg(cls, text, extra) {
   const d = document.createElement('div');
@@ -1114,42 +1145,54 @@ function renderProgress() {
     return r;
   }) : [el('p', 'note', 'Nothing logged yet. As you chat, the tutor records each mistake and groups them into patterns here.')]));
   $('pgNotes').value = profile.notes;
-  renderPath();
+  renderPath(); renderPremiumLabels();
 }
 $('pgGoal').onchange = () => { profile.goal = $('pgGoal').value.trim(); save('profile', profile); };
 $('pgNotes').onchange = () => { profile.notes = $('pgNotes').value.trim(); save('profile', profile); };
 
+// The two judgment-heavy jobs. Each builds its request in one place so the button can show what a call will cost.
+const planRequest = () => ({
+  sys:`You design study plans for ${cfg.target} learners whose native language is ${cfg.native}. Return ONLY JSON: {"plan":[{"title":"...","why":"..."}]} with 6-8 modules in a sensible order, each concrete and doable in about a week (for example "Dative case with everyday verbs"), "why" being one short sentence that includes where learners usually get stuck. Fit their goal and level, and skip what they already know.`,
+  msgs:[{ role:'user', content:`Level: ${cfg.level}.\n${profileContext()}` }], out:700 });
+const diagRequest = () => {
+  const lines = profile.mistakes.slice(-40).map(m => `${m.tag}: "${m.wrong}" -> "${m.right}"`).join('\n'), weak = weakWords(10).join(', ');
+  return { sys:`You are a language-learning diagnostician. Given a ${cfg.target} learner's logged mistakes, find the 2-4 ROOT misunderstandings that explain several mistakes at once (not a list of the individual mistakes). For each: name it, give the evidence from the log, and give one concrete practice suggestion. Only claim what the log supports; if the data is thin, say so. Write in ${cfg.native}, plain text, under 150 words. Return ONLY JSON: {"notes":"..."}`,
+    msgs:[{ role:'user', content:`Level: ${cfg.level}.\nMistakes (most recent last):\n${lines}\n${weak ? 'Words they keep forgetting: ' + weak : ''}` }], out:350 };
+};
+function renderPremiumLabels() {   // "Claude Haiku, about $0.0004" or "local model, free" on the two buttons
+  for (const [id, text, req] of [['pgPlanBtn', '🗺 Make my study plan', planRequest], ['pgDiagBtn', '🔍 Find the root causes', diagRequest]]) {
+    const r = req();
+    $(id).textContent = `${text} — ${premiumOn() ? `Claude Haiku, about ${money(estCost(r.sys + r.msgs[0].content, r.out))}` : 'local model, free'}`;
+  }
+}
+
 $('pgPlanBtn').onclick = async () => {
   if (!llmReady()) return show('settings');
-  $('pgPlanStatus').textContent = 'Thinking…';
+  $('pgPlanStatus').textContent = premiumOn() ? 'Asking Claude Haiku…' : 'Thinking…';
   try {
-    const text = await callLLM(
-      `You design study plans for ${cfg.target} learners whose native language is ${cfg.native}. Return ONLY JSON: {"plan":[{"title":"...","why":"..."}]} with 6-8 modules in a sensible order, each concrete and doable in about a week (for example "Dative case with everyday verbs"), "why" being one short sentence that includes where learners usually get stuck. Fit their goal and level, and skip what they already know.`,
-      [{ role:'user', content:`Level: ${cfg.level}.\n${profileContext()}` }]);
+    const r = planRequest();
+    const text = await callPremium(r.sys, r.msgs);
     const plan = parse(text).plan;
     if (!Array.isArray(plan) || !plan.length) throw new Error('The model did not return a plan. Try again.');
     profile.plan = plan.filter(p => p && p.title).map(p => ({ title:String(p.title), why:String(p.why || ''), done:false }));
     save('profile', profile); renderProgress();
-    $('pgPlanStatus').textContent = 'Plan ready — the tutor will follow it. Tick modules off as you finish them.';
-  } catch (e) { $('pgPlanStatus').textContent = 'Error: ' + e.message; }
+    $('pgPlanStatus').textContent = 'Plan ready — the tutor will follow it. Tick modules off as you finish them.' + usageNote();
+  } catch (e) { $('pgPlanStatus').textContent = 'Error: ' + e.message + usageNote(); }
 };
 
 $('pgDiagBtn').onclick = async () => {
   if (!llmReady()) return show('settings');
   if (profile.mistakes.length < 5) { $('pgDiagStatus').textContent = 'Not enough data yet — chat a bit more (need at least 5 logged mistakes).'; return; }
   if (profile.notes && !confirm('This replaces your current notes. Continue?')) return;
-  $('pgDiagStatus').textContent = 'Analysing…';
+  $('pgDiagStatus').textContent = premiumOn() ? 'Asking Claude Haiku…' : 'Analysing…';
   try {
-    const lines = profile.mistakes.slice(-40).map(m => `${m.tag}: "${m.wrong}" -> "${m.right}"`).join('\n');
-    const weak = weakWords(10).join(', ');
-    const text = await callLLM(
-      `You are a language-learning diagnostician. Given a ${cfg.target} learner's logged mistakes, find the 2-4 ROOT misunderstandings that explain several mistakes at once (not a list of the individual mistakes). For each: name it, give the evidence from the log, and give one concrete practice suggestion. Only claim what the log supports; if the data is thin, say so. Write in ${cfg.native}, plain text, under 150 words. Return ONLY JSON: {"notes":"..."}`,
-      [{ role:'user', content:`Level: ${cfg.level}.\nMistakes (most recent last):\n${lines}\n${weak ? 'Words they keep forgetting: ' + weak : ''}` }]);
+    const r = diagRequest();
+    const text = await callPremium(r.sys, r.msgs);
     const notes = parse(text).notes;
     if (typeof notes !== 'string' || !notes.trim()) throw new Error('The model did not return notes. Try again.');
     profile.notes = notes.trim(); save('profile', profile); $('pgNotes').value = profile.notes;
-    $('pgDiagStatus').textContent = 'Done — the tutor now reads these notes every conversation.';
-  } catch (e) { $('pgDiagStatus').textContent = 'Error: ' + e.message; }
+    $('pgDiagStatus').textContent = 'Done — the tutor now reads these notes every conversation.' + usageNote();
+  } catch (e) { $('pgDiagStatus').textContent = 'Error: ' + e.message + usageNote(); }
 };
 
 $('pgCardsBtn').onclick = () => {   // mistakes -> "fix this sentence" cards you must answer by typing

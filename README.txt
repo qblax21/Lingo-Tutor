@@ -22,6 +22,21 @@ Download more from https://huggingface.co/rhasspy/piper-voices (the filename sta
 e.g. fr_FR-..., es_ES-..., it_IT-...). Whisper downloads itself on first use (about 1.6 GB).
 Settings > Voice switches back to the browser's built-in voice.
 
+--- Starts by itself, and the status dots ---
+Run once (PowerShell, in this folder) so Ollama and the server start hidden whenever you log in to Windows:
+  powershell -ExecutionPolicy Bypass -File install-autostart.ps1
+(Undo with  -Remove. Start them right now with:  Start-ScheduledTask "Lingo Tutor".)
+The three dots at the top show whether the PC server, Ollama (AI) and local voice are reachable; a bar
+explains what to do when one is down. Tap a dot to see all three messages.
+
+--- People and languages ---
+- Who's learning: each person has their own chats, cards, progress and settings, saved on the PC in data.json.
+  A device remembers who it is; tap the name at the top right to switch. No passwords, so this is not private.
+- Languages: German and Português (PT) are always at the top; + adds another. Each language keeps its own
+  chat, cards, mistakes, study plan and streak.
+- Beginner Path (Progress tab): 10 units each for German and European Portuguese, about 15 words/phrases per
+  unit, added as cards, plus a role-play that sticks to the unit's words.
+
 --- How the tutor teaches (learning-science principles) ---
 People remember what they PRODUCE (recall, explain, speak), not what they read. So:
 - The tutor hints before it answers, keeps its turns short, and asks you to reuse corrected patterns later.

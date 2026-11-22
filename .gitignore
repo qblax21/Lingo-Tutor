@@ -7,3 +7,4 @@ data.backup-*.json
 data.bak
 server.err
 server.out
+data.old

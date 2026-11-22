@@ -20,6 +20,28 @@ def _backup():
         shutil.copyfile(DATA, bak)
 
 
+def _load():
+    """The saved data as {v:2, people:{...}}. Call with _datalock held."""
+    try:
+        d = json.loads(DATA.read_bytes()) if DATA.exists() else {}
+    except ValueError:
+        d = {}
+    if d.get("v") == 2:
+        return d
+    if d.get("v") == 1:   # one person's data, from before there were people: that person is Quinn
+        p = {k: v for k, v in d.items() if k != "v"}
+        p["name"] = "Quinn"
+        return {"v": 2, "people": {"quinn": p}}
+    return d   # empty, or an even older shape that the page converts itself
+
+
+def _write(db):
+    _backup()
+    tmp = DATA.with_suffix(".tmp")
+    tmp.write_text(json.dumps(db), encoding="utf-8")
+    tmp.replace(DATA)  # atomic, so a crash can't leave half a file
+
+
 STATIC = {
     "index.html": "text/html; charset=utf-8",
     "logo.svg": "image/svg+xml",
@@ -158,36 +180,55 @@ class Handler(BaseHTTPRequestHandler):
             ok = all(u.find_spec(m) for m in ("faster_whisper", "piper")) and any(VOICE_DIR.glob("*.onnx"))
             return self._send(200, json.dumps({"local": bool(ok)}).encode())
         if self.path == "/data":
-            return self._send(200, DATA.read_bytes() if DATA.exists() else b"{}")
+            with _datalock:
+                return self._send(200, json.dumps(_load()).encode())
         name ="index.html" if self.path == "/" else self.path.lstrip("/")
         if name in STATIC and (HTML.parent / name).exists():
             self._send(200, (HTML.parent / name).read_bytes(), STATIC[name])
         else:
             self._send(404, b"not found", "text/plain")
 
+    def _person_id(self):
+        import re
+        m = re.fullmatch(r"/data/([a-z0-9-]{1,40})", self.path)
+        return m.group(1) if m else None
+
     def do_PUT(self):
-        if self.path != "/data":
+        pid = self._person_id()
+        if self.path == "/data":   # a page with older code saving everything as one blob: refuse, it would overwrite everyone
+            return self._send(409, b'{"error":"outdated page, reload it"}')
+        if not pid:
             return self._send(404, b"not found", "text/plain")
         n = int(self.headers.get("Content-Length", 0))
         if n > 5_000_000:
             return self._send(413, b'{"error":"too large"}')
         body = self.rfile.read(n)
         try:
-            new = json.loads(body)
+            person = json.loads(body)
         except ValueError:
             return self._send(400, b'{"error":"bad json"}')
+        if not (isinstance(person, dict) and person.get("name") and isinstance(person.get("langs"), dict)):
+            return self._send(400, b'{"error":"not a person"}')
         with _datalock:
-            try:
-                old = json.loads(DATA.read_bytes()) if DATA.exists() else {}
-            except ValueError:
-                old = {}
-            if old.get("v") and not (isinstance(new, dict) and new.get("v")):
-                # a page that still has the old code would overwrite per-language data with the old single-language shape
-                return self._send(409, b'{"error":"outdated page, reload it"}')
-            _backup()
-            tmp = DATA.with_suffix(".tmp")
-            tmp.write_bytes(body)
-            tmp.replace(DATA)  # atomic, so a crash can't leave half a file
+            db = _load()
+            if db.get("v") != 2:   # an older file that could not be converted: keep a copy, then start the new layout
+                if db:
+                    import shutil
+                    shutil.copyfile(DATA, DATA.with_suffix(".old"))
+                db = {"v": 2, "people": {}}
+            db["people"][pid] = person   # only this person's entry changes, so two people on two devices never overwrite each other
+            _write(db)
+        self._send(200, b"{}")
+
+    def do_DELETE(self):
+        pid = self._person_id()
+        if not pid:
+            return self._send(404, b"not found", "text/plain")
+        with _datalock:
+            db = _load()
+            if db.get("v") == 2 and pid in db["people"]:
+                del db["people"][pid]
+                _write(db)
         self._send(200, b"{}")
 
     def do_POST(self):

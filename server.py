@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 PORT = int(os.environ.get("LINGO_PORT", 8090))
-OLLAMA = "http://127.0.0.1:11434"
+OLLAMA = os.environ.get("LINGO_OLLAMA", "http://127.0.0.1:11434")
 HTML = Path(__file__).with_name("index.html")
 DATA = Path(os.environ.get("LINGO_DATA") or Path(__file__).with_name("data.json"))  # your cards, chat and settings; git-ignored
 _datalock = threading.Lock()
@@ -167,6 +167,23 @@ def synthesize(text, lang, slow=False):
     return buf.getvalue()
 
 
+def _voice_state():
+    """Is local voice usable? (Checks the pieces are installed; it does not load the models.)"""
+    import importlib.util as u
+    missing = [m for m in ("faster_whisper", "piper") if not u.find_spec(m)]
+    if not any(VOICE_DIR.glob("*.onnx")):
+        missing.append("voices")
+    return {"local": not missing, "missing": missing}
+
+
+def _ollama_state():
+    try:
+        with urllib.request.urlopen(OLLAMA + "/api/tags", timeout=2) as r:
+            return {"up": True, "models": [m.get("name", "") for m in json.load(r).get("models", [])]}
+    except Exception:
+        return {"up": False, "models": []}
+
+
 class Handler(BaseHTTPRequestHandler):
     def _send(self, code, body, ctype="application/json"):
         self.send_response(code)
@@ -177,9 +194,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/voice":
-            import importlib.util as u
-            ok = all(u.find_spec(m) for m in ("faster_whisper", "piper")) and any(VOICE_DIR.glob("*.onnx"))
-            return self._send(200, json.dumps({"local": bool(ok)}).encode())
+            return self._send(200, json.dumps(_voice_state()).encode())
+        if self.path == "/health":   # what the status dots in the page show
+            return self._send(200, json.dumps({"server": True, "ollama": _ollama_state(), "voice": _voice_state()}).encode())
         if self.path == "/data":
             with _datalock:
                 return self._send(200, json.dumps(_load()).encode())

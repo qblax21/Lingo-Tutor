@@ -61,6 +61,12 @@
   .good { color:var(--good); } .bad { color:var(--bad); }
   .overlay { position:fixed; inset:0; background:var(--bg); z-index:10; display:flex; align-items:center; justify-content:center; padding:16px; overflow:auto; }
   .overlay.hidden { display:none; }
+  .dots { display:flex; gap:10px; align-items:center; font-size:11px; color:var(--mute); }
+  .dot { display:inline-flex; gap:4px; align-items:center; cursor:pointer; }
+  .dot i { width:10px; height:10px; border-radius:50%; background:var(--mute); display:inline-block; }
+  .dot.ok i { background:var(--good); } .dot.warn i { background:var(--warn); } .dot.bad i { background:var(--bad); }
+  .hbar { padding:8px 16px; background:var(--card); border-bottom:1px solid var(--line); font-size:14px; }
+  .hbar div { margin:2px 0; }
   .unit { padding:10px 0; border-bottom:1px solid var(--line); }
   .unit .row { flex-wrap:wrap; margin-top:8px; }
   .art-der { color:#2f6fed; } .art-die { color:#d6336c; } .art-das { color:#2f9e44; }
@@ -82,6 +88,7 @@
 </div>
 <header>
   <h1><img src="logo.svg" alt="" width="28" height="28" style="vertical-align:-7px;margin-right:8px;border-radius:7px">Lingo Tutor</h1>
+  <span id="dots" class="dots"></span>
   <button id="tab-chat" class="active">Chat</button>
   <button id="tab-cards">Cards <span id="due"></span></button>
   <button id="tab-pron">Pronounce</button>
@@ -89,6 +96,7 @@
   <button id="tab-settings">Settings</button>
   <div id="langbar" class="langbar"></div>
 </header>
+<div id="healthbar" class="hbar hidden"></div>
 <main>
   <section id="view-settings" class="hidden">
     <div class="card">
@@ -418,7 +426,7 @@ $('save').onclick = () => {
   if (want && langId(want) !== lang) { if (!switchTo(langId(want), want)) return; }   // typing another language here switches to it
   else if (want) cfg.target = want;
   Object.assign(cfg, form);
-  save();
+  save(); checkHealth();
   show('chat');
   if (!history.length && !busy) greet();
 };
@@ -928,6 +936,7 @@ async function ask(userText, hidden = false) {
     wait.remove();
     if (userText) history.pop();
     $('status').textContent = 'Error: ' + e.message;
+    checkHealth();   // the dots will say what is down
   }
   busy = false; $('send').disabled = false;
 }
@@ -1217,6 +1226,45 @@ function renderPath() {
   }));
 }
 
+// ---------- status dots: is the PC server / Ollama / local voice reachable? ----------
+const dots = {};   // name -> [state ok|warn|bad|off, message]
+let showAllHealth = false;
+function renderHealth() {
+  const label = { server:'PC', ai:'AI', voice:'Voice' };
+  $('dots').replaceChildren(...Object.keys(label).map(k => {
+    const [st, msg] = dots[k] || ['off', 'Checking…'];
+    const d = el('span', 'dot ' + st), i = el('i');
+    d.append(i, label[k]); d.title = msg;
+    d.onclick = () => { showAllHealth = !showAllHealth; renderHealth(); };
+    return d;
+  }));
+  const lines = Object.entries(dots).filter(([k, [st]]) => showAllHealth ? true : (st === 'bad' || st === 'warn' && k !== 'voice')).map(([k, [st, m]]) => `${st === 'ok' ? '✅' : st === 'bad' ? '⛔' : st === 'warn' ? '⚠️' : '•'} ${label[k]}: ${m}`);
+  const bar = $('healthbar');
+  bar.replaceChildren(...lines.map(t => el('div', '', t)));
+  bar.classList.toggle('hidden', !lines.length);
+}
+async function checkHealth() {
+  let h = null;
+  if (SYNC) { try { const r = await fetch('/health', { cache:'no-store' }); if (r.ok) h = await r.json(); } catch {} }
+  if (!SYNC) dots.server = ['off', 'This page was opened as a file, so there is no PC server: nothing syncs and the local voice is off.'];
+  else if (!h) dots.server = ['bad', "Can't reach the Lingo server on your PC. Check the PC is on and logged in (it starts at login), or run start.bat on it. Until then nothing is saved and the tutor can't answer."];
+  else dots.server = ['ok', 'Reachable. Your data is saved on the PC.'];
+  if (cfg.provider === 'anthropic') dots.ai = ['off', 'Not needed: chat uses the Anthropic API.'];
+  else if (!SYNC) dots.ai = ['off', 'Unknown without the PC server.'];
+  else if (!h) dots.ai = ['off', 'Unknown while the PC server is unreachable.'];
+  else if (!h.ollama.up) dots.ai = ['bad', "Ollama is not running on the PC, so the tutor can't answer. Start Ollama from the Start menu on the PC (or restart the PC, which starts it); this clears by itself."];
+  else if (cfg.ollamaModel && !h.ollama.models.some(m => m === cfg.ollamaModel || m === cfg.ollamaModel + ':latest')) dots.ai = ['warn', `Ollama is running but "${cfg.ollamaModel}" is not installed. On the PC run: ollama pull ${cfg.ollamaModel}`];
+  else dots.ai = ['ok', `Ollama is running (${cfg.ollamaModel}).`];
+  if (h) voice = h.voice;
+  const insecure = !window.isSecureContext;
+  if (!SYNC || !h) dots.voice = ['off', 'Unknown without the PC server (the browser voice still works).'];
+  else if (!h.voice.local) dots.voice = ['warn', `Local voice (Whisper/Piper) is not set up on the PC (missing: ${h.voice.missing.join(', ')}). The browser's built-in voice is used instead.`];
+  else if (insecure) dots.voice = ['warn', 'Local voice is ready, but the microphone only works on https:// or localhost. Open the https …ts.net address on this device.'];
+  else dots.voice = ['ok', 'Local voice (Whisper + Piper) is ready.'];
+  renderHealth();
+}
+setInterval(() => { if (!document.hidden) checkHealth(); }, 30000);
+
 // ---------- init ----------
 function refreshUI() {
   fillSettings(); updateDue(); renderLangBar();
@@ -1227,7 +1275,8 @@ function refreshUI() {
   if (!$('view-progress').classList.contains('hidden')) renderProgress();
 }
 (async function init() {
-  if (SYNC) { await pull(); try { voice = await (await fetch('/voice')).json(); } catch {} }
+  if (SYNC) await pull();
+  await checkHealth();
   if (!store) { renderLangBar(); showWho(); }   // first time on this device: who is learning?
   else {
     fillSettings(); updateDue(); syncAuto(); syncTimed(); renderLangBar();
@@ -1237,6 +1286,7 @@ function refreshUI() {
   }
   // pick up changes made on another device when you come back to this tab
   document.addEventListener('visibilitychange', async () => {
+    if (!document.hidden) checkHealth();
     if (SYNC && !document.hidden && !busy && !wantListen && store && await pull()) { if (store) { refreshUI(); syncAuto(); } else showWho(); }
   });
 })();

@@ -88,6 +88,16 @@
     <p><button id="whoCancel">Cancel</button></p>
   </div>
 </div>
+<div id="gram" class="overlay hidden">
+  <div class="card" style="width:100%;max-width:560px;margin:auto">
+    <h3 id="gramTitle" style="font-size:20px"></h3>
+    <div id="gramNote"></div>
+    <label>Fill in the blanks (optional)</label>
+    <div id="gramDrills"></div>
+    <p id="gramScore" class="note"></p>
+    <p class="row" style="flex-wrap:wrap"><button id="gramCheck">Check answers</button><button id="gramStart" class="primary"></button><button id="gramClose">Close</button></p>
+  </div>
+</div>
 <header>
   <h1><img src="logo.svg" alt="" width="28" height="28" style="vertical-align:-7px;margin-right:8px;border-radius:7px">Lingo Tutor</h1>
   <span id="dots" class="dots"></span>
@@ -1367,6 +1377,41 @@ function startUnit(u) {
   show('chat');
   ask(`(Start the Beginner Path role-play for the unit "${u.title}" now.)`, true);
 }
+// A unit's fixed grammar note (written by hand in path-data.js) and its 5 fill-in-the-blank drills. onStart: shown before a role-play, with a start button.
+function showGrammar(u, onStart) {
+  if (!u.note) { if (onStart) onStart(); return; }
+  const inputs = [];
+  $('gramTitle').textContent = `📖 ${u.title}: ${u.note.title}`;
+  $('gramNote').replaceChildren(...u.note.lines.map(l => { const p = el('p', '', l); p.style.margin = '8px 0'; return p; }));
+  $('gramScore').textContent = '';
+  $('gramDrills').replaceChildren(...u.drills.map(([q, a, en], i) => {
+    const [pre, post] = q.split('___'), inp = el('input'), row = el('div'), line = el('div'), fb = el('div', 'note');
+    inp.autocomplete = 'off'; inp.autocapitalize = 'off'; inp.spellcheck = false; inp.style.cssText = 'width:7.5em;display:inline-block;margin:0 4px';
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter') (inputs[i + 1] || { focus:check }).focus(); });
+    inputs.push(inp); row.style.margin = '10px 0';
+    line.append(pre, inp, post); row.append(line, el('div', 'note', en), fb); row.fb = fb;
+    return row;
+  }));
+  function check() {
+    let score = 0;
+    [...$('gramDrills').children].forEach((row, i) => {
+      const a = u.drills[i][1], res = gradeListen(inputs[i].value, Array.isArray(a) ? a : [a]);
+      if (res.ok) score++;
+      row.fb.className = 'note ' + (res.ok ? 'good' : 'bad');
+      row.fb.textContent = res.ok ? '✓' : inputs[i].value.trim() ? `✗ ${res.accents ? 'watch the accent: ' : ''}${Array.isArray(a) ? a[0] : a}` : `– ${Array.isArray(a) ? a[0] : a}`;
+    });
+    $('gramScore').textContent = `${score} of ${u.drills.length} right${score === u.drills.length ? ' 🎉' : ''}`;
+    const p = (profile.path[u.id] ||= { turns:0 });
+    p.drill = Math.max(p.drill || 0, score); save('profile', profile);
+    if (!$('view-progress').classList.contains('hidden')) renderPath();
+  }
+  $('gramCheck').onclick = check;
+  $('gramStart').classList.toggle('hidden', !onStart);
+  $('gramStart').textContent = 'Start the role-play →';
+  $('gramStart').onclick = () => { $('gram').classList.add('hidden'); onStart(); };
+  $('gramClose').onclick = () => $('gram').classList.add('hidden');
+  $('gram').classList.remove('hidden'); $('gram').scrollTop = 0;
+}
 function renderPath() {
   const us = unitsHere(), box = $('pgPath');
   if (!us) { $('pgPathHead').textContent = '🧭 Beginner Path'; $('pgPathNote').textContent = `There is no Beginner Path for ${cfg.target} yet. Switch to German or Português (PT) at the top.`; box.replaceChildren(); return; }
@@ -1376,17 +1421,19 @@ function renderPath() {
   box.replaceChildren(...us.map(u => {
     const s = unitStatus(u), row = el('div', 'unit'), head = el('div', '', `${s.done ? '✅' : u.icon} ${u.title}`);
     head.style.fontWeight = '600';
-    const stats = el('div', 'note', `${s.added >= s.total ? 'Cards added ✓' : `Cards added ${s.added}/${s.total}`} · known ${s.known}/${s.total} (need ${s.need}) · role-play ${Math.min(s.turns, ROLE_TURNS)}/${ROLE_TURNS}`);
+    const stats = el('div', 'note', `${s.added >= s.total ? 'Cards added ✓' : `Cards added ${s.added}/${s.total}`} · known ${s.known}/${s.total} (need ${s.need}) · role-play ${Math.min(s.turns, ROLE_TURNS)}/${ROLE_TURNS}${profile.path[u.id]?.drill != null ? ` · grammar drills ${profile.path[u.id].drill}/${u.drills?.length || 5}` : ''}`);
     const goal = el('div', 'note', u.goal);
     const btns = el('div', 'row');
     const add = el('button', '', s.added >= s.total ? 'Cards added ✓' : `+ Add ${s.total - s.added} cards`);
     add.disabled = s.added >= s.total;
     add.onclick = () => addUnitCards(u);
     const rp = el('button', 'primary', '🎭 Role-play');
-    rp.onclick = () => startUnit(u);
+    rp.onclick = () => showGrammar(u, () => startUnit(u));   // the grammar note comes first
+    const gm = el('button', '', '📖 Grammar');
+    gm.onclick = () => showGrammar(u);
     const prev = el('button', '', '👁 Words');
     prev.onclick = () => { const l = row.querySelector('.words-list'); if (l) l.remove(); else { const d = el('div', 'note words-list', u.items.map(i => `${i[0]} — ${i[1]}`).join('\n')); d.style.whiteSpace = 'pre-line'; row.append(d); } };
-    btns.append(add, rp, prev);
+    btns.append(add, gm, rp, prev);
     row.append(head, goal, stats, btns);
     return row;
   }));
@@ -1475,14 +1522,18 @@ function introWord(w) {   // meet a new word: see it, hear it, type it once
   $('cans').addEventListener('keydown', e => { if (e.key === 'Enter') check(); });
   $('cans').focus(); hear(false);
 }
-function startRole() {
+function startRole() {   // the unit's grammar note comes first; the 3 minutes start when you tap Start
   const t = tdy;
-  t.stage = 'role'; t.focus = t.words.length ? t.words : weakWords(5);
-  t.roleEnd = Date.now() + TODAY.roleSecs * 1000;
-  cfg.mode = 'today'; $('mode').value = 'today'; save();
-  show('chat'); renderToday();
-  if (!llmReady()) { $('status').textContent = 'The tutor is not set up (see Settings), so there is no role-play. Tap “Skip role-play”.'; return; }
-  ask("(Start today's short role-play now, built around the focus words.)", true);
+  const begin = () => {
+    if (tdy !== t) return;
+    t.stage = 'role'; t.focus = t.words.length ? t.words : weakWords(5);
+    t.roleEnd = Date.now() + TODAY.roleSecs * 1000;
+    cfg.mode = 'today'; $('mode').value = 'today'; save();
+    show('chat'); renderToday();
+    if (!llmReady()) { $('status').textContent = 'The tutor is not set up (see Settings), so there is no role-play. Tap “Skip role-play”.'; return; }
+    ask("(Start today's short role-play now, built around the focus words.)", true);
+  };
+  if (t.unit?.note) showGrammar(t.unit, begin); else begin();
 }
 function restoreMode() {
   if (cfg.mode === 'today') cfg.mode = tdy.prevMode && tdy.prevMode !== 'today' ? tdy.prevMode : 'chat';

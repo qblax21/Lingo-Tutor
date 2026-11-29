@@ -45,6 +45,11 @@ explains what to do when one is down. Tap a dot to see all three messages.
   "Skip this part" and "Quit Today" are always there; the Today button turns to ✓ once you have finished one today.
 - Beginner Path (Progress tab): 10 units each for German and European Portuguese, about 15 words/phrases per
   unit, added as cards, plus a role-play that sticks to the unit's words.
+  Each unit also has a short grammar note (3-5 lines) and 5 fill-in-the-blank drills, written by hand in path-data.js
+  (the GRAMMAR table at the bottom; no AI wrote them). The note opens before every role-play (and before Today's
+  role-play); "📖 Grammar" on a unit opens it any time. German: sein/haben, articles, word order. Portuguese (Portugal):
+  ser/estar, tu forms, o/a, estar a + infinitive. Drills ignore capitals and punctuation but not accents; your best
+  score shows on the unit. They are practice only: they do not change whether a unit counts as complete.
 
 --- Optional: Claude Haiku for two jobs ---
 Everything runs on the local model, except "Make my study plan" and "Find the root causes" (Progress tab):

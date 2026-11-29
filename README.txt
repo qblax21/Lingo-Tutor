@@ -34,6 +34,10 @@ explains what to do when one is down. Tap a dot to see all three messages.
   A device remembers who it is; tap the name at the top right to switch. No passwords, so this is not private.
 - Languages: German and Português (PT) are always at the top; + adds another. Each language keeps its own
   chat, cards, mistakes, study plan and streak.
+- Listen cards: about one review in four of a vocabulary card (once it is past its first review) is a Listen card: it
+  plays the word or phrase with the local voice at normal speed, the replay button plays it slowly, and you type what
+  you hear. Capitals and punctuation are forgiven; a missing or wrong accent or umlaut (schon for schön) is not, and the
+  difference is underlined. Pronunciation ("say") and "fix the sentence" cards never turn into Listen cards.
 - Beginner Path (Progress tab): 10 units each for German and European Portuguese, about 15 words/phrases per
   unit, added as cards, plus a role-play that sticks to the unit's words.
 

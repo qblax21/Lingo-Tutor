@@ -69,6 +69,7 @@
   .hbar div { margin:2px 0; }
   .unit { padding:10px 0; border-bottom:1px solid var(--line); }
   .unit .row { flex-wrap:wrap; margin-top:8px; }
+  .miss { color:var(--bad); text-decoration:underline; font-weight:700; }
   .art-der { color:#2f6fed; } .art-die { color:#d6336c; } .art-das { color:#2f9e44; }
   .langbar { flex-basis:100%; display:flex; gap:6px; flex-wrap:wrap; }
   .langbar button { padding:3px 12px; font-size:14px; }
@@ -662,7 +663,7 @@ function renderAI(obj, fresh) {
 }
 
 // ---------- voice ----------
-const LANGS = { spanish:'es-ES', french:'fr-FR', german:'de-DE', italian:'it-IT', portuguese:'pt-BR', japanese:'ja-JP',
+const LANGS = { spanish:'es-ES', french:'fr-FR', german:'de-DE', italian:'it-IT', portuguese:'pt-PT', japanese:'ja-JP',
   korean:'ko-KR', chinese:'zh-CN', mandarin:'zh-CN', russian:'ru-RU', arabic:'ar-SA', hindi:'hi-IN', dutch:'nl-NL',
   turkish:'tr-TR', polish:'pl-PL', swedish:'sv-SE', greek:'el-GR', english:'en-US' };
 Object.assign(LANGS, { deutsch:'de-DE', espanol:'es-ES', francais:'fr-FR', italiano:'it-IT', nederlands:'nl-NL', portugues:'pt-PT', portugu:'pt-PT' });
@@ -852,11 +853,11 @@ $('phear').onclick = () => playPron(false);
 $('pslow').onclick = () => playPron(true);
 $('prec').onclick = checkPron;
 
-function speakBrowser(text) {
+function speakBrowser(text, rate = 1) {
   if (!('speechSynthesis' in window)) return;
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
-  u.lang = langCode();
+  u.lang = langCode(); u.rate = rate;
   const v = speechSynthesis.getVoices().find(v => v.lang.replace('_','-').startsWith(u.lang.slice(0,2)));
   if (v) u.voice = v;
   u.onend = () => { if (talkMode) listen(); };
@@ -1061,7 +1062,8 @@ function nextCard() {
       $('cbtns').prepend(l);
     }
   };
-  if (v.kind === 'type') {
+  if (v.kind === 'listen') listenCard(current, v, body);
+  else if (v.kind === 'type') {
     body.innerHTML = `<p><input id="cans" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type your answer…"></p><p><button id="ccheck" class="primary">Check</button> <button id="cskip">I don't know</button></p>`;
     const check = () => { const r = checkAnswer($('cans').value, v.a); grading(r.ok, r.note); };
     $('ccheck').onclick = check;
@@ -1079,10 +1081,12 @@ function nextCard() {
 }
 
 // What a card asks. New words are recognised first; once learned they are produced (the harder, better-remembered direction).
-function cardView(c) {
+function cardView(c, force) {   // force: 'listen' (used by tests and Today) makes it a Listen card
   if (c.type === 'fix') return { ask:'Correct this sentence', q:c.front, a:c.back, kind:'type', listen:true };
   if (c.type === 'say' || /^from: /.test(c.back)) return { ask:'Say this out loud', q:c.front, a:c.back.replace(/^from: /, ''), kind:'say' };
-  const produce = c.box >= 1 && Math.random() < 0.7;
+  if (listenable(c) && canListen() && (force === 'listen' || (!force && c.box >= 1 && Math.random() < 0.25)))
+    return { ask:'Listen and type what you hear', q:'🎧', a:listenWords(c)[0], words:listenWords(c), kind:'listen' };
+  const produce = force !== 'recognise' && c.box >= 1 && Math.random() < 0.7;
   return produce
     ? { ask:`How do you say this in ${cfg.target}?`, q:c.back, a:c.front, kind:'type', listen:true }
     : { ask:'What does this mean?', q:c.front, a:c.back, kind:'type' };
@@ -1106,7 +1110,94 @@ function checkAnswer(given, answer) {   // exact, or just an accent / one-letter
   if (variants.some(v => v.length >= 5 && lev(v, g) === 1)) return { ok:true, note:' (small typo)' };
   return { ok:false };
 }
+// ---- Listen cards: hear a word or phrase (Piper, normal speed; the replay is slow) and type it. Mixed into the normal review schedule. ----
+// What is spoken and accepted: the front without "(…)" notes and "…" gaps; for "um / uma" the first form is spoken, either is accepted.
+const listenWords = c => c.front.split(/\s+\/\s+/).map(v => v.replace(/\(.*?\)/g, '').replace(/…|\.{3}/g, '').replace(/\s+/g, ' ').trim()).filter(v => v.replace(/[^\p{L}]/gu, '').length >= 2);
+const listenable = c => (c.type || 'vocab') === 'vocab' && !/^from: /.test(c.back) && listenWords(c).length > 0;
+const canListen = () => localMode() || 'speechSynthesis' in window;
+const tidy = s => s.normalize('NFC').replace(/[’‘]/g, "'").replace(/[^\p{L}\p{N}\s'-]/gu, '').replace(/\s+/g, ' ').trim();   // drops punctuation, keeps capitals and accents
+const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+const fold = s => strip(s.toLowerCase().replace(/ß/g, 'ss'));
+function diffMarks(want, got) {   // which characters of the right answer the learner missed or got wrong (capitals ignored)
+  const a = [...want], b = [...got];
+  const d = Array.from({ length:a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)
+    d[i][j] = Math.min(d[i-1][j] + 1, d[i][j-1] + 1, d[i-1][j-1] + (same(a[i-1], b[j-1]) ? 0 : 1));
+  const bad = Array(a.length).fill(false);
+  let i = a.length, j = b.length;
+  while (i > 0 || j > 0) {
+    if (i > 0 && j > 0 && d[i][j] === d[i-1][j-1] + (same(a[i-1], b[j-1]) ? 0 : 1)) { if (!same(a[i-1], b[j-1])) bad[i-1] = true; i--; j--; }
+    else if (i > 0 && d[i][j] === d[i-1][j] + 1) { bad[i-1] = true; i--; }
+    else j--;
+  }
+  return bad;
+}
+function gradeListen(given, answers) {   // capitals and punctuation never count against you; a wrong accent or umlaut does, and is shown
+  const g = tidy(given), vs = answers.map(tidy);
+  if (!g) return { ok:false, empty:true };
+  if (vs.some(v => same(v, g))) return { ok:true };
+  const accents = vs.find(v => fold(v) === fold(g));
+  if (accents) return { ok:false, accents:true, want:accents, got:g };
+  const best = vs.map(v => [lev(fold(v), fold(g)), v]).sort((x, y) => x[0] - y[0])[0][1];
+  return { ok:false, want:best, got:g };
+}
+function marked(want, bad) {   // the right answer with the characters you got wrong underlined; German articles keep their colour
+  const out = el('span'), art = lang === 'de' && want.match(/^(der|die|das)(?= )/i);
+  [...want].forEach((ch, i) => {
+    const s = el('span', (art && i < 3 ? 'art-' + art[1].toLowerCase() + ' ' : '') + (bad[i] ? 'miss' : ''), ch);
+    out.append(s);
+  });
+  return out;
+}
+const listenUrls = new Map();
+async function playListen(text, slow) {
+  if (!localMode()) { speakBrowser(text, slow ? 0.55 : 1); return; }
+  const key = cfg.target + '|' + text + '|' + !!slow;
+  let url = listenUrls.get(key);
+  if (!url) {
+    const r = await fetch('/tts', { method:'POST', body:JSON.stringify({ text, lang:cfg.target, slow:!!slow }) });
+    if (!r.ok) throw new Error((await r.json()).error);
+    url = URL.createObjectURL(await r.blob());
+    if (listenUrls.size >= 40) { const old = listenUrls.keys().next().value; URL.revokeObjectURL(listenUrls.get(old)); listenUrls.delete(old); }
+    listenUrls.set(key, url);
+  }
+  player.onended = null; player.src = url; await player.play();
+}
+function listenCard(c, v, body) {
+  const say = v.a, note = $('cask');
+  const play = async slow => { try { note.textContent = v.ask; await playListen(say, slow); } catch (e) { note.textContent = (e.name === 'NotAllowedError' ? 'Tap Play to hear it.' : 'Could not play it: ' + (e.message || e)) + ' (or tap “I can’t tell”)'; } };
+  body.innerHTML = `<p class="row" style="justify-content:center;flex-wrap:wrap"><button id="lslow">🐢 Replay slowly</button><button id="lnorm">🔊 Normal speed</button></p><p><input id="cans" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type what you hear…"></p><p><button id="ccheck" class="primary">Check</button> <button id="cskip">I can't tell</button></p>`;
+  $('lslow').onclick = () => { unlockAudio(); play(true); };
+  $('lnorm').onclick = () => { unlockAudio(); play(false); };
+  const done = (res) => {
+    body.innerHTML = `<p id="cres"></p><p class="note" id="clisten"></p><p class="note" id="cmean"></p><p class="row" style="justify-content:center;flex-wrap:wrap" id="cbtns"></p>`;
+    $('cres').className = res.ok ? 'good' : 'bad';
+    $('cres').textContent = res.ok ? '✓ Correct' : res.accents ? '✗ Right letters, wrong accent or umlaut' : res.empty ? '✗ No answer' : '✗ Not quite';
+    const l = $('clisten');
+    if (res.ok) l.append(marked(tidy(say), []));
+    else {
+      if (res.got) l.append('You typed: ', marked(res.got, diffMarks(res.got, res.want)), el('br'));
+      l.append('Correct: ', marked(res.want || tidy(say), res.got ? diffMarks(res.want, res.got) : []));
+    }
+    $('cmean').textContent = c.back;
+    const next = el('button', 'primary', 'Next →'); next.onclick = () => grade(res.ok);
+    const hear = el('button', '', '🔊'); hear.onclick = () => { unlockAudio(); play(false); };
+    const slow = el('button', '', '🐢'); slow.onclick = () => { unlockAudio(); play(true); };
+    $('cbtns').append(hear, slow);
+    if (!res.ok && !res.accents) { const own = el('button', '', 'I was right'); own.onclick = () => grade(true); $('cbtns').append(own); }   // an accent slip cannot be overruled: that is what this card trains
+    $('cbtns').append(next); next.focus();
+  };
+  const check = () => { const g = $('cans').value; if (!tidy(g)) return $('cans').focus(); done(gradeListen(g, v.words)); };
+  $('ccheck').onclick = check;
+  $('cskip').onclick = () => done({ ok:false, empty:true, want:tidy(say) });
+  $('cans').addEventListener('keydown', e => { if (e.key === 'Enter') check(); });
+  $('cans').focus();
+  play(false);   // the first time is at normal speed; the replay button is slow
+}
+
 function grade(ok) {
+  unlockAudio();
   current.box = ok ? Math.min(current.box + 1, DAYS.length - 1) : 0;
   if (!ok) current.miss = (current.miss || 0) + 1;
   current.due = Date.now() + (ok ? DAYS[current.box] * 864e5 : 60e3);

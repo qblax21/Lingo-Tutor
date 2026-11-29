@@ -69,6 +69,7 @@
   .hbar div { margin:2px 0; }
   .unit { padding:10px 0; border-bottom:1px solid var(--line); }
   .unit .row { flex-wrap:wrap; margin-top:8px; }
+  .todaysteps span { margin-right:12px; color:var(--mute); } .todaysteps .now { color:var(--ink); font-weight:700; } .todaysteps .past { text-decoration:line-through; }
   .miss { color:var(--bad); text-decoration:underline; font-weight:700; }
   .art-der { color:#2f6fed; } .art-die { color:#d6336c; } .art-das { color:#2f9e44; }
   .langbar { flex-basis:100%; display:flex; gap:6px; flex-wrap:wrap; }
@@ -147,6 +148,7 @@
   </section>
 
   <section id="view-chat">
+    <div id="todaychat" class="hbar hidden" style="border:1px solid var(--line);border-radius:8px;margin-bottom:10px"></div>
     <div class="row" style="margin-bottom:10px">
       <select id="mode" title="What should the tutor do?">
         <option value="chat">💬 Conversation</option>
@@ -156,6 +158,7 @@
         <option value="roleplay">🎭 Role-play (sparring)</option>
         <option value="teachback">🔁 Teach it back</option>
         <option value="unit">🧭 Beginner Path role-play (pick a unit on Progress)</option>
+        <option value="today">📅 Today's role-play (started by the Today button)</option>
       </select>
       <button id="timed" title="Give yourself 30 seconds per answer">⏳ Timed</button>
     </div>
@@ -215,6 +218,7 @@
   </section>
 
   <section id="view-cards" class="hidden">
+    <div id="todaybar" class="hbar hidden" style="border:1px solid var(--line);border-radius:8px;margin-bottom:10px"></div>
     <div id="cardbox" class="card flash"></div>
   </section>
 </main>
@@ -244,7 +248,7 @@ function langId(name) {   // "German", "Deutsch", "Europeu Portugues", "pt-PT" .
   const a = ALIAS.find(([k]) => s.includes(k));
   return a ? a[1] : s.replace(/[^a-z]+/g, '-').replace(/^-|-$/g, '') || 'x';
 }
-const newProfile = () => ({ goal:'', plan:[], notes:'', mistakes:[], turns:[], days:[], path:{} });   // path: Beginner Path progress per unit id
+const newProfile = () => ({ goal:'', plan:[], notes:'', mistakes:[], turns:[], days:[], path:{}, sessions:[] });   // path: Beginner Path progress per unit id
 const newLang = target => ({ target, history:[], cards:[], profile:newProfile(), prefs:{ ...LANG_DEFAULTS } });
 
 function migrate(d) {   // anything we ever saved -> current format
@@ -269,6 +273,7 @@ let db = { v:2, people:{} }, who = '', store = null, lang = '';
 let cfg = Object.assign({}, DEFAULTS, { key: localStorage.getItem('apikey') || load('cfg', {}).key || '' });
 let history = [], cards = [], profile = newProfile();   // the ACTIVE language's chat / cards / profile (the same objects live in store.langs[lang])
 let busy = false;
+let tdy = null;   // the Today session in progress (not saved: reloading the page ends it)
 
 function ensureLangs(p) { p.cfg ||= {}; p.langs ||= {}; for (const [id, name] of Object.entries(KNOWN)) p.langs[id] ||= newLang(name); }
 function enterPerson(id) {   // make a person the one using this device
@@ -283,6 +288,8 @@ function enterLang(id) {   // make a language the active one
   history = L.history = L.history || []; cards = L.cards = L.cards || [];
   profile = L.profile = Object.assign(newProfile(), L.profile);
   Object.assign(cfg, LANG_DEFAULTS, L.prefs, { target:L.target });
+  if (tdy && (tdy.lang !== id || tdy.who !== who)) { clearInterval(todayTimer); tdy = null; }   // a Today session belongs to one person and language
+  if (cfg.mode === 'today' && !tdy) cfg.mode = 'chat';   // (a reload in the middle of Today's role-play)
   try { localStorage.setItem('lang:' + who, id); } catch {}
 }
 function flush() {   // copy what is on screen back into the store
@@ -341,6 +348,13 @@ function renderLangBar() {
   }));
   const add = el('button', '', '＋'); add.title = 'Learn another language';
   add.onclick = () => { const n = (prompt('Which language do you want to add?') || '').trim(); if (n) switchTo(langId(n), n); };
+  if (store) {
+    const going = tdy && tdy.stage !== 'summary';
+    const tb = el('button', 'primary', going ? '📅 Today: continue' : todayDone() ? '📅 Today ✓' : '📅 Today');
+    tb.title = going ? 'Carry on with today\'s session' : `About 10 minutes: due cards, ${TODAY.words} new words, a ${TODAY.roleSecs / 60}-minute role-play, a summary`;
+    tb.onclick = startToday;
+    bar.append(tb);
+  }
   const me = el('button', '', '👤 ' + (store?.name || '')); me.title = "Who's learning?"; me.style.marginLeft = 'auto';
   me.onclick = showWho;
   bar.append(add, me);
@@ -350,6 +364,7 @@ function switchTo(id, name) {   // false if it could not switch
   if (!id) return false;
   if (id === lang) { if (name) { cfg.target = name; save(); } return true; }
   if (busy) { $('status').textContent = 'Wait for the tutor to finish answering, then switch.'; return false; }
+  quitToday();
   flush();
   if (!store.langs[id]) store.langs[id] = newLang(name || KNOWN[id] || id);
   stopActivity();
@@ -376,6 +391,7 @@ function showWho() {
 function choosePerson(id) {
   if (busy) { $('whoMsg').textContent = 'Wait for the tutor to finish answering, then switch.'; return; }
   $('whoMsg').textContent = '';
+  quitToday();
   if (store) { save(); pushNow(); }   // keep what the previous person did, before the next one takes over
   stopActivity();
   enterPerson(id);
@@ -464,8 +480,9 @@ function logTurn(obj) {   // called after each real user message has been graded
   profile.turns.push({ t:Date.now(), ok:!ms.length && !obj.correction });
   for (const m of ms) profile.mistakes.push({ t:Date.now(), tag:String(m.tag).toLowerCase().slice(0, 40), wrong:String(m.wrong).slice(0, 200), right:String(m.right).slice(0, 200) });
   if (!profile.days.includes(today())) profile.days.push(today());
-  const u = cfg.mode === 'unit' && currentUnit();
-  if (u) (profile.path[u.id] ||= { turns:0 }).turns++;   // a role-play message sent in this unit
+  const u = cfg.mode === 'unit' ? currentUnit() : cfg.mode === 'today' && tdy?.unit;
+  if (u) (profile.path[u.id] ||= { turns:0 }).turns++;   // a role-play message sent in this unit (Today's role-play counts too)
+  if (tdy?.stage === 'role') { tdy.msgs++; tdy.errs.push(...ms.map(m => ({ wrong:String(m.wrong), right:String(m.right) }))); }
   profile.turns = profile.turns.slice(-200); profile.mistakes = profile.mistakes.slice(-300); profile.days = profile.days.slice(-400);
   save('profile', profile);
 }
@@ -488,18 +505,27 @@ const MODES = {
   levelcheck: () => `Mode: EXAMINER. Ask ONE question at a time in ${cfg.target}, starting easy and getting harder after each correct answer. Do not help or hint during the exam. Stop after two wrong answers in a row, or after 10 questions, then set "level_estimate" to exactly one of Beginner, Elementary, Intermediate, Advanced, and explain in ${cfg.native} what they did well and where they hit their limit.`,
   quiz: () => `Mode: QUIZ. Quiz the learner on their weak spots from the profile (recurring mistakes and forgotten words): ONE question per turn, such as filling a blank or translating a short ${cfg.native} sentence into ${cfg.target}. Give feedback after each answer, then ask the next question.`,
   roleplay: () => `Mode: SPARRING PARTNER. Stay in character for this scenario: ${cfg.scenario || 'a realistic everyday situation (say who you are in your first message)'}. Be realistic, not too easy: ask follow-ups or push back when answers are vague. Only break character to correct a mistake.`,
-  unit: () => {
-    const u = currentUnit();
-    if (!u) return MODES.chat();
-    const words = us => us.flatMap(x => x.items.map(i => i[0])).join(' | ');
-    const all = PATH[lang], before = all.slice(0, all.indexOf(u));
-    return `Mode: BEGINNER PATH ROLE-PLAY, unit "${u.title}" (goal: ${u.goal}). You play ${u.role}. The learner is a complete beginner who has just studied the unit's words. Speak ONLY ${cfg.target}${lang === 'pt' ? ' (European Portuguese from Portugal, never Brazilian)' : ''} using ONLY the vocabulary below, building every line from the UNIT WORDS (you may also reuse words from EARLIER UNITS, and names). Never use any other word. One or two very short sentences per turn, then ONE simple question the learner can answer with these words. If they are stuck, give ONE hint made of unit words. If they use a word outside the lists, accept it but steer back. After about 8 learner replies, wrap up warmly in ${cfg.native}, name the phrases they should review, and set "unit_done" to true.
-SMALL WORDS YOU MAY ALSO USE: ${FUNC[lang] || ''}
-UNIT WORDS: ${words([u])}
-EARLIER UNITS: ${words(before) || '(none)'}`;
+  unit: () => { const u = currentUnit(); return u ? unitPrompt(u) : MODES.chat(); },
+  today: () => {   // the 3-minute role-play at the end of a Today session: the unit's role-play, built around today's new words
+    const t = tdy;
+    if (!t) return MODES.chat();
+    if (t.unit) return unitPrompt(t.unit, t.focus);
+    return `Mode: SHORT 3-MINUTE ROLE-PLAY. Pick one simple everyday situation, say who you are in your first message and stay in character. Keep every line very short and beginner level.${t.focus.length ? ` Work these words into your lines and questions from the first turn, and keep steering the learner to use them: ${t.focus.join(' | ')}.` : ''} After about 5 learner replies, wrap up warmly in ${cfg.native} and name the phrases they should review.`;
   },
   teachback: () => `Mode: LISTENER. Pick one grammar point or phrase from the learner's weak spots (or one suited to their level). Explain it in at most two sentences, then ask them to explain it back in their own words and use it in a sentence of their own. Grade strictly against what you taught and say exactly what they missed.`
 };
+
+function unitPrompt(u, focus) {   // focus: today's new words (a short 3-minute practice) or nothing (the full unit role-play)
+  const words = us => us.flatMap(x => x.items.map(i => i[0])).join(' | ');
+  const all = PATH[lang], before = all.slice(0, all.indexOf(u));
+  const ending = focus
+    ? `This is a SHORT practice of about 3 minutes, about 5 learner replies. TODAY'S FOCUS WORDS: ${focus.join(' | ')}. Work them into your lines and questions from your very first turn and keep steering the learner to use them. After about 5 learner replies, wrap up warmly in ${cfg.native} and name the phrases they should review.`
+    : `After about 8 learner replies, wrap up warmly in ${cfg.native}, name the phrases they should review, and set "unit_done" to true.`;
+  return `Mode: BEGINNER PATH ROLE-PLAY, unit "${u.title}" (goal: ${u.goal}). You play ${u.role}. The learner is a complete beginner who has just studied the unit's words. Speak ONLY ${cfg.target}${lang === 'pt' ? ' (European Portuguese from Portugal, never Brazilian)' : ''} using ONLY the vocabulary below, building every line from the UNIT WORDS (you may also reuse words from EARLIER UNITS, and names). Never use any other word. One or two very short sentences per turn, then ONE simple question the learner can answer with these words. If they are stuck, give ONE hint made of unit words. If they use a word outside the lists, accept it but steer back. ${ending}
+SMALL WORDS YOU MAY ALSO USE: ${FUNC[lang] || ''}
+UNIT WORDS: ${words([u])}
+EARLIER UNITS: ${words(before) || '(none)'}`;
+}
 
 function system() {
   return `You are a ${cfg.target} tutor for a ${cfg.level} learner whose native language is ${cfg.native}. Be warm but honest: never praise a wrong answer, and if you are not sure about a rule or word, say so instead of guessing.
@@ -653,8 +679,8 @@ function renderAI(obj, fresh) {
     }
     box.appendChild(h);
   }
-  if (fresh && cfg.mode === 'unit') {   // role-play promised to stay inside the unit's words: say so when it did not
-    const x = unitStray(obj.reply || '');
+  if (fresh && (cfg.mode === 'unit' || cfg.mode === 'today')) {   // role-play promised to stay inside the unit's words: say so when it did not
+    const x = unitStray(obj.reply || '', cfg.mode === 'today' ? tdy?.unit : undefined);
     if (x.length) box.appendChild(el('div', 'note', `Beyond this unit's words: ${x.join(', ')}`));
   }
   addMsg('ai', obj.reply, box);
@@ -1028,6 +1054,7 @@ function tint(e) {   // German nouns: colour the article (der blue, die pink, da
 }
 let current = null;
 function nextCard() {
+  if (tdy) return todayStep();   // a Today session decides what comes next
   const box = $('cardbox');
   const due = dueCards();
   if (!due.length) {
@@ -1035,8 +1062,12 @@ function nextCard() {
     box.innerHTML = `<div class="big">🎉</div><p>${cards.length ? 'Nothing due right now. Come back later!' : 'No cards yet. Tap a word under a tutor message to add it.'}</p>`;
     return;
   }
-  current = due[Math.floor(Math.random() * due.length)];
-  const v = cardView(current);
+  showCard(due[Math.floor(Math.random() * due.length)]);
+}
+function showCard(card, force) {
+  const box = $('cardbox');
+  current = card;
+  const v = cardView(current, force);
   box.innerHTML = `<p class="note" id="cask"></p><div class="big" id="cq"></div><div id="cbody"></div>`;
   $('cask').textContent = v.ask;
   $('cq').textContent = v.q; tint($('cq'));
@@ -1150,6 +1181,11 @@ function marked(want, bad) {   // the right answer with the characters you got w
   });
   return out;
 }
+function diffLines(l, res, say) {   // "You typed … / Correct …" with the wrong characters underlined in both
+  if (res.ok) return l.append(marked(tidy(say), []));
+  if (res.got) l.append('You typed: ', marked(res.got, diffMarks(res.got, res.want)), el('br'));
+  l.append('Correct: ', marked(res.want || tidy(say), res.got ? diffMarks(res.want, res.got) : []));
+}
 const listenUrls = new Map();
 async function playListen(text, slow) {
   if (!localMode()) { speakBrowser(text, slow ? 0.55 : 1); return; }
@@ -1174,12 +1210,7 @@ function listenCard(c, v, body) {
     body.innerHTML = `<p id="cres"></p><p class="note" id="clisten"></p><p class="note" id="cmean"></p><p class="row" style="justify-content:center;flex-wrap:wrap" id="cbtns"></p>`;
     $('cres').className = res.ok ? 'good' : 'bad';
     $('cres').textContent = res.ok ? '✓ Correct' : res.accents ? '✗ Right letters, wrong accent or umlaut' : res.empty ? '✗ No answer' : '✗ Not quite';
-    const l = $('clisten');
-    if (res.ok) l.append(marked(tidy(say), []));
-    else {
-      if (res.got) l.append('You typed: ', marked(res.got, diffMarks(res.got, res.want)), el('br'));
-      l.append('Correct: ', marked(res.want || tidy(say), res.got ? diffMarks(res.want, res.got) : []));
-    }
+    diffLines($('clisten'), res, say);
     $('cmean').textContent = c.back;
     const next = el('button', 'primary', 'Next →'); next.onclick = () => grade(res.ok);
     const hear = el('button', '', '🔊'); hear.onclick = () => { unlockAudio(); play(false); };
@@ -1202,7 +1233,8 @@ function grade(ok) {
   if (!ok) current.miss = (current.miss || 0) + 1;
   current.due = Date.now() + (ok ? DAYS[current.box] * 864e5 : 60e3);
   if (!profile.days.includes(today())) profile.days.push(today());
-  save('cards', cards); save('profile', profile); updateDue(); nextCard();
+  save('cards', cards); save('profile', profile); updateDue();
+  if (tdy && (tdy.stage === 'review' || tdy.stage === 'check')) todayGraded(ok); else nextCard();
 }
 
 // ---------- progress: stats, study plan, root causes ----------
@@ -1305,8 +1337,8 @@ const FUNC = {   // small grammar words the role-play partner may use besides th
   pt:'eu tu ele ela nós vocês eles elas é são sou és estou estás está um uma uns umas o a os as de do da em no na para por com e ou mas não sim que como onde quem quando qual quanto muito mais menos também aqui já'
 };
 const stem = w => w.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/ß/g, 'ss').slice(0, 4);
-function unitStray(text) {   // words in a tutor line that are not in the unit's vocabulary (earlier units and small grammar words are fine). A hint, not a grader.
-  const us = unitsHere(), u = currentUnit();
+function unitStray(text, u = currentUnit()) {   // words in a tutor line that are not in the unit's vocabulary (earlier units and small grammar words are fine). A hint, not a grader.
+  const us = unitsHere();
   if (!us || !u) return [];
   const ok = new Set([...us.slice(0, us.indexOf(u) + 1).flatMap(x => x.items.map(i => i[0])), FUNC[lang] || ''].join(' ').match(/[\p{L}]+/gu).map(stem));
   const seen = new Set();
@@ -1358,6 +1390,172 @@ function renderPath() {
     row.append(head, goal, stats, btns);
     return row;
   }));
+}
+
+// ---------- Today: about 10 minutes. Due cards, 5 new words from the current unit, a 3-minute role-play with them, a summary ----------
+const TODAY = { reviews:10, words:5, roleSecs:180 };
+const isSeen = c => c.box > 0 || (c.miss || 0) > 0;   // answered at least once (a card that was only added is still "new")
+const todayDone = () => (profile.sessions || []).some(s => s.date === today());
+const mmss = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+let todayTimer = 0;
+
+function todayPlan() {
+  const u = currentUnit(), fresh = [];
+  if (u) for (const [front, back] of u.items) {   // the first words of the unit you have not answered yet
+    const c = cards.find(x => x.front === front);
+    if (!c || !isSeen(c)) fresh.push({ front, back });
+    if (fresh.length >= TODAY.words) break;
+  }
+  const skip = new Set(fresh.map(f => f.front));
+  const due = dueCards().filter(c => !skip.has(c.front)).sort((a, b) => a.due - b.due).slice(0, TODAY.reviews).map(c => c.front);   // most overdue first
+  return { unit:u, fresh, due };
+}
+function startToday() {
+  if (busy) { $('status').textContent = 'Wait for the tutor to finish answering first.'; return; }
+  if (!tdy) {
+    const p = todayPlan();
+    tdy = { lang, who, unit:p.unit, due:p.due, fresh:p.fresh, words:[], focus:[], stage:'review', i:0, t0:Date.now(), prevMode:cfg.mode,
+            stats:{ reviewed:0, right:0, missed:[], checked:0, checkRight:0 }, msgs:0, errs:[] };
+    stopActivity();
+  }
+  show('cards'); renderLangBar();
+}
+function todayStep() {   // show whatever comes next
+  const t = tdy, card = f => cards.find(x => x.front === f);
+  if (t.stage === 'review') {
+    while (t.i < t.due.length && !card(t.due[t.i])) t.i++;
+    if (t.i < t.due.length) { renderToday(); return showCard(card(t.due[t.i])); }
+    t.stage = 'new'; t.i = 0;
+    if (t.fresh.length) { for (const f of t.fresh) addCard(f.front, f.back, 'vocab', t.unit.id); t.words = t.fresh.map(f => f.front); }
+  }
+  if (t.stage === 'new') {
+    if (t.i < t.fresh.length) { renderToday(); return introWord(t.fresh[t.i]); }
+    t.stage = 'check'; t.i = 0;
+  }
+  if (t.stage === 'check') {
+    while (t.i < t.words.length && !card(t.words[t.i])) t.i++;
+    if (t.i < t.words.length) { renderToday(); return showCard(card(t.words[t.i]), 'recognise'); }   // one quick retrieval of each new word
+    return startRole();
+  }
+  renderToday();
+  if (t.stage === 'role') {
+    const box = $('cardbox'), b = el('button', 'primary', 'Back to the role-play →');
+    b.onclick = () => show('chat');
+    box.replaceChildren(el('p', '', 'The role-play is in progress.'), b);
+    return;
+  }
+  renderSummary();
+}
+function todayGraded(ok) {   // a review or quick-check card was answered
+  const t = tdy, s = t.stats;
+  if (t.stage === 'review') { s.reviewed++; if (ok) s.right++; else s.missed.push(current.front); }
+  else { s.checked++; if (ok) s.checkRight++; }
+  t.i++; todayStep();
+}
+function introWord(w) {   // meet a new word: see it, hear it, type it once
+  const t = tdy, c = cards.find(x => x.front === w.front), box = $('cardbox');
+  box.innerHTML = `<p class="note" id="cask"></p><div class="big" id="cq"></div><p class="note" id="cmean"></p><p class="row" style="justify-content:center"><button id="chear">🔊 Hear it</button><button id="cslowhear">🐢 Slowly</button></p><div id="cbody"></div>`;
+  $('cask').textContent = `New word ${t.i + 1} of ${t.fresh.length}: look, listen, then type it`;
+  $('cq').textContent = w.front; tint($('cq'));
+  $('cmean').textContent = w.back;
+  const say = listenWords(c)[0] || w.front, hear = slow => { unlockAudio(); if (canListen()) playListen(say, slow).catch(() => {}); };
+  $('chear').onclick = () => hear(false); $('cslowhear').onclick = () => hear(true);
+  const body = $('cbody');
+  body.innerHTML = `<p><input id="cans" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type it to lock it in…"></p><p id="cbtns"><button id="ccheck" class="primary">Check</button></p>`;
+  const go = () => { t.i++; todayStep(); };
+  const check = () => {
+    const g = $('cans').value; if (!tidy(g)) return $('cans').focus();
+    const res = gradeListen(g, listenWords(c));
+    body.innerHTML = `<p id="cres"></p><p class="note" id="clisten"></p><p id="cbtns"></p>`;
+    $('cres').className = res.ok ? 'good' : 'bad'; $('cres').textContent = res.ok ? '✓ Got it' : res.accents ? 'Look at the accents' : 'Look closely';
+    diffLines($('clisten'), res, say);
+    const next = el('button', 'primary', 'Next →'); next.onclick = go; $('cbtns').append(next); next.focus();
+  };
+  $('ccheck').onclick = check;
+  $('cans').addEventListener('keydown', e => { if (e.key === 'Enter') check(); });
+  $('cans').focus(); hear(false);
+}
+function startRole() {
+  const t = tdy;
+  t.stage = 'role'; t.focus = t.words.length ? t.words : weakWords(5);
+  t.roleEnd = Date.now() + TODAY.roleSecs * 1000;
+  cfg.mode = 'today'; $('mode').value = 'today'; save();
+  show('chat'); renderToday();
+  if (!llmReady()) { $('status').textContent = 'The tutor is not set up (see Settings), so there is no role-play. Tap “Skip role-play”.'; return; }
+  ask("(Start today's short role-play now, built around the focus words.)", true);
+}
+function restoreMode() {
+  if (cfg.mode === 'today') cfg.mode = tdy.prevMode && tdy.prevMode !== 'today' ? tdy.prevMode : 'chat';
+  $('mode').value = cfg.mode;
+}
+function recordToday() {   // finishing a Today session counts as a practice day for this person and language
+  const t = tdy;
+  if (t.recorded) return;
+  t.recorded = true; restoreMode();
+  if (!profile.days.includes(today())) profile.days.push(today());
+  profile.sessions = [...(profile.sessions || []), { date:today(), mins:Math.max(1, Math.round((Date.now() - t.t0) / 60000)), reviewed:t.stats.reviewed, right:t.stats.right,
+    words:t.words.length, msgs:t.msgs, errors:t.errs.length }].slice(-90);
+  save(); renderLangBar();
+}
+function finishRole() {
+  if (!tdy || tdy.stage !== 'role') return;
+  tdy.stage = 'summary'; recordToday(); show('cards');
+}
+function skipToday() {   // jump to the next part
+  const t = tdy;
+  if (t.stage === 'review') t.i = t.due.length;
+  else if (t.stage === 'new' || t.stage === 'check') { t.stage = 'check'; t.i = t.words.length; }
+  else return;
+  todayStep();
+}
+function quitToday() {   // leave without finishing
+  if (!tdy) return;
+  restoreMode(); tdy = null; save(); renderToday(); renderLangBar();
+}
+function endToday(tab) { tdy = null; renderToday(); renderLangBar(); show(tab); }
+function renderToday() {
+  const t = tdy, bar = $('todaybar'), cb = $('todaychat');
+  clearInterval(todayTimer);
+  bar.classList.toggle('hidden', !t); cb.classList.toggle('hidden', !(t && t.stage === 'role'));
+  if (!t) return;
+  const steps = ['Review', 'New words', 'Role-play', 'Summary'], now = { review:0, new:1, check:1, role:2, summary:3 }[t.stage];
+  const sp = el('div', 'todaysteps');
+  steps.forEach((s, i) => sp.append(el('span', i === now ? 'now' : i < now ? 'past' : '', `${i + 1}. ${s}`)));
+  const detail = { review:`Card ${Math.min(t.i + 1, t.due.length)} of ${t.due.length}`, new:`Word ${Math.min(t.i + 1, t.fresh.length)} of ${t.fresh.length}`, check:`Quick check ${Math.min(t.i + 1, t.words.length)} of ${t.words.length}`, role:'', summary:'' }[t.stage];
+  const row = el('div', 'row'); row.style.marginTop = '6px';
+  if (detail) row.append(el('span', 'note', detail));
+  if (t.stage === 'review' || t.stage === 'new' || t.stage === 'check') { const k = el('button', '', 'Skip this part'); k.onclick = skipToday; row.append(k); }
+  if (t.stage !== 'summary') { const q = el('button', '', 'Quit Today'); q.onclick = () => { if (confirm('Leave Today? What you have answered so far is kept.')) { quitToday(); show('cards'); } }; row.append(q); }
+  bar.replaceChildren(sp, row);
+  if (t.stage === 'role') {
+    const clock = el('b'), tick = () => { const left = Math.max(0, Math.round((t.roleEnd - Date.now()) / 1000)); clock.textContent = left ? `⏳ ${mmss(left)} left` : "⏳ Time's up: finish your answer, then tap Finish"; };
+    const fin = el('button', 'primary', 'Finish →'), skip = el('button', '', 'Skip role-play');
+    fin.onclick = finishRole; skip.onclick = finishRole;
+    const top = el('div', 'row'); top.append(el('span', '', '📅 Today, role-play: '), clock);
+    const use = el('div', 'note', 'Try to use: ' + (t.focus.length ? t.focus.join(' · ') : 'what you know'));
+    const btns = el('div', 'row'); btns.style.marginTop = '6px'; btns.append(fin, skip);
+    cb.replaceChildren(top, use, btns);
+    tick(); todayTimer = setInterval(tick, 1000);
+  }
+}
+function renderSummary() {
+  const t = tdy, s = t.stats, box = $('cardbox'), mins = Math.max(1, Math.round((Date.now() - t.t0) / 60000));
+  const tile = (b, sp) => { const d = el('div', 'stat'); d.append(el('b', '', b), el('span', '', sp)); return d; };
+  const stats = el('div', 'stats');
+  stats.append(tile(s.reviewed ? `${s.right}/${s.reviewed}` : '–', 'reviews right'), tile(t.words.length, 'new words'), tile(t.msgs, 'role-play messages'), tile(streak() + ' 🔥', 'day streak'));
+  const part = (title, lines) => { const d = el('div'); d.style.textAlign = 'left'; d.append(el('b', '', title)); for (const l of lines) d.append(el('div', 'note', l)); return d; };
+  const parts = [];
+  if (t.words.length) parts.push(part(`New words (${s.checkRight}/${s.checked} remembered straight away)`, t.fresh.map(f => `${f.front} — ${f.back}`)));
+  const again = [...s.missed.map(f => `${f} (missed in review)`), ...t.errs.slice(0, 3).map(e => `“${e.wrong}” → “${e.right}”`)];
+  if (again.length) parts.push(part('Worth another look', again));
+  if (!t.words.length && !s.reviewed && !t.msgs) parts.push(el('p', 'note', 'Nothing was due and there were no new words, so this was a light day.'));
+  const next = cards.filter(c => c.due <= Date.now() + 864e5).length;
+  parts.push(el('p', 'note', `${next} card${next === 1 ? '' : 's'} will be due in the next 24 hours.`));
+  const row = el('p', 'row'); row.style.justifyContent = 'center';
+  const more = el('button', '', 'More cards'), done = el('button', 'primary', 'Done');
+  more.onclick = () => endToday('cards'); done.onclick = () => endToday('chat');
+  row.append(more, done);
+  box.replaceChildren(el('div', 'big', '✅'), el('h3', '', `Today is done: ${mins} min`), stats, ...parts, row);
 }
 
 // ---------- status dots: is the PC server / Ollama / local voice reachable? ----------

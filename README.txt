@@ -38,6 +38,11 @@ explains what to do when one is down. Tap a dot to see all three messages.
   plays the word or phrase with the local voice at normal speed, the replay button plays it slowly, and you type what
   you hear. Capitals and punctuation are forgiven; a missing or wrong accent or umlaut (schon for schön) is not, and the
   difference is underlined. Pronunciation ("say") and "fix the sentence" cards never turn into Listen cards.
+- Today (the button at the top, next to the languages): about 10 minutes. 1) up to 10 due cards, most overdue first;
+  2) 5 new words from your current Beginner Path unit (see it, hear it, type it, then one quick check each);
+  3) a 3-minute role-play built around those words (counts toward the unit's role-play messages);
+  4) a summary. Finishing it counts as a practice day for that person and language, so it feeds the streak.
+  "Skip this part" and "Quit Today" are always there; the Today button turns to ✓ once you have finished one today.
 - Beginner Path (Progress tab): 10 units each for German and European Portuguese, about 15 words/phrases per
   unit, added as cards, plus a role-play that sticks to the unit's words.
 

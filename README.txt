@@ -34,6 +34,11 @@ explains what to do when one is down. Tap a dot to see all three messages.
   A device remembers who it is; tap the name at the top right to switch. No passwords, so this is not private.
 - Languages: German and Português (PT) are always at the top; + adds another. Each language keeps its own
   chat, cards, mistakes, study plan and streak.
+- Portuguese is always European (Portugal). The tutor's instructions say so (tu or the polite form, "estou a falar",
+  autocarro, comboio, casa de banho, pequeno-almoço ...), and if a Brazilian form still slips into a tutor message
+  (estou falando, ônibus, trem, banheiro, café da manhã, você, and a few more), a small orange "PT-PT: ..." note under
+  that message gives the Portugal form. A wrong form that the tutor is naming on purpose ("not ônibus") is ignored.
+  The list is BR_WORDS / BR_GERUND in index.html if you want to add words. Browser voice also uses pt-PT now.
 - Listen cards: about one review in four of a vocabulary card (once it is past its first review) is a Listen card: it
   plays the word or phrase with the local voice at normal speed, the replay button plays it slowly, and you type what
   you hear. Capitals and punctuation are forgiven; a missing or wrong accent or umlaut (schon for schön) is not, and the

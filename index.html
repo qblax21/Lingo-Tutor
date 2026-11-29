@@ -70,6 +70,7 @@
   .unit { padding:10px 0; border-bottom:1px solid var(--line); }
   .unit .row { flex-wrap:wrap; margin-top:8px; }
   .todaysteps span { margin-right:12px; color:var(--mute); } .todaysteps .now { color:var(--ink); font-weight:700; } .todaysteps .past { text-decoration:line-through; }
+  .ptnote { color:var(--warn); font-size:13px; margin-bottom:4px; }
   .miss { color:var(--bad); text-decoration:underline; font-weight:700; }
   .art-der { color:#2f6fed; } .art-die { color:#d6336c; } .art-das { color:#2f9e44; }
   .langbar { flex-basis:100%; display:flex; gap:6px; flex-wrap:wrap; }
@@ -537,6 +538,12 @@ UNIT WORDS: ${words([u])}
 EARLIER UNITS: ${words(before) || '(none)'}`;
 }
 
+const PT_RULES = `EUROPEAN PORTUGUESE FROM PORTUGAL ONLY, never Brazilian Portuguese. This applies to every word you write, including examples and corrections:
+- Address the learner as "tu" (informal), or use the polite form with no pronoun ("Como está?"). Never use "você" as your default.
+- Say "estou a falar" (estar a + infinitive), never "estou falando".
+- Use the Portugal words: autocarro (not ônibus), comboio (not trem), casa de banho (not banheiro), pequeno-almoço (not café da manhã), telemóvel (not celular), frigorífico (not geladeira), sumo (not suco), ementa (not cardápio).
+- Put pronouns after the verb with a hyphen where Portugal does: "Chamo-me", "Diga-me", "Pode ajudar-me?".
+`;
 function system() {
   return `You are a ${cfg.target} tutor for a ${cfg.level} learner whose native language is ${cfg.native}. Be warm but honest: never praise a wrong answer, and if you are not sure about a rule or word, say so instead of guessing.
 HOW YOU TEACH (people learn by producing, not by reading):
@@ -547,7 +554,7 @@ HOW YOU TEACH (people learn by producing, not by reading):
 WHAT YOU KNOW ABOUT THEM:
 ${profileContext()}
 ${MODES[cfg.mode] ? MODES[cfg.mode]() : MODES.chat()}
-Always reply with ONLY a JSON object, no markdown fences, with these keys:
+${lang === 'pt' ? PT_RULES : ''}Always reply with ONLY a JSON object, no markdown fences, with these keys:
 - "reply": your next message, in ${cfg.target} at ${cfg.level} level (short; end with a question or task) — except where the mode says to use ${cfg.native}.
 - "translation": ${cfg.native} translation of your reply.
 - "correction": if the user's last message had mistakes, the corrected sentence in ${cfg.target} plus a one-line explanation in ${cfg.native}; otherwise "".
@@ -631,9 +638,34 @@ function startTimer(secs = 30) {   // sparring: answer within the time, like a r
   tick(); timerId = setInterval(tick, 1000);
 }
 
+// ---- European Portuguese only: flag Brazilian forms in the tutor's own text, with the Portugal form ----
+const wordRe = s => new RegExp(`(?<![\\p{L}])(?:${s})(?![\\p{L}])`, 'giu');
+const BR_WORDS = [['ônibus|onibus', 'autocarro'], ['trem|trens', 'comboio'], ['banheiros?', 'casa de banho'], ['café da manhã', 'pequeno-almoço'],
+  ['você', 'tu, or the polite form with no pronoun (Como está?)'], ['celular|celulares', 'telemóvel'], ['geladeiras?', 'frigorífico'], ['sucos?', 'sumo'], ['cardápios?', 'ementa']].map(([w, use]) => [wordRe(w), use]);
+const ESTAR = 'estou|estás|está|estamos|estão|estava|estavas|estávamos|estavam|estar|esteja|estiver';
+const BR_GERUND = new RegExp(`(?<![\\p{L}])(${ESTAR})\\s+((?:me|te|se|nos|lhe|lhes)\\s+)?(\\p{L}+(?:ando|endo|indo)|indo|\\p{L}*pondo)(?![\\p{L}])`, 'giu');
+const NOT_GERUND = /^(quando|segundo|mundo|fundo|profundo|redondo|vagabundo|moribundo)$/i;
+const gerundToInf = g => { g = g.toLowerCase(); return g === 'pondo' ? 'pôr' : /ondo$/.test(g) ? g.slice(0, -4) + 'or' : g === 'indo' ? 'ir' : g.slice(0, -4) + (/ando$/.test(g) ? 'ar' : /endo$/.test(g) ? 'er' : 'ir'); };
+const QUOTING = /(?:não|nunca|em vez de|instead of|not|unlike|brazil\w*|brasil\w*|ao contrário)\W+(?:\S+\W+){0,3}$/i;   // "diz-se autocarro, não ônibus": naming the wrong form on purpose is fine
+function brazilForms(text) {   // ['estou falando → estou a falar', 'ônibus → autocarro']
+  const out = [], add = s => { if (!out.includes(s)) out.push(s); };
+  for (const m of text.matchAll(BR_GERUND)) {
+    if (NOT_GERUND.test(m[3]) || QUOTING.test(text.slice(Math.max(0, m.index - 45), m.index))) continue;
+    const clitic = (m[2] || '').trim();
+    add(`${m[0]} → ${m[1]} a ${gerundToInf(m[3])}${clitic ? '-' + clitic : ''}`);
+  }
+  for (const [re, use] of BR_WORDS) for (const m of text.matchAll(re))
+    if (!QUOTING.test(text.slice(Math.max(0, m.index - 45), m.index))) add(`${m[0]} → ${use}`);
+  return out;
+}
+
 function renderAI(obj, fresh) {
   const box = document.createElement('div');
   box.className = 'note';
+  if (lang === 'pt') {   // the tutor is told to use Portugal forms; when a Brazilian one slips through, say so next to the message
+    const found = brazilForms([obj.reply, obj.correction, ...(obj.vocab || []).map(v => v && v.word)].filter(x => typeof x === 'string').join('\n'));
+    if (found.length) box.append(el('div', 'ptnote', 'PT-PT: ' + found.join(' · ')));
+  }
   if (obj.correction) {
     const c = document.createElement('div');
     c.className = 'fix';

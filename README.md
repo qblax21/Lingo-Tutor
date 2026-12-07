@@ -58,6 +58,9 @@ explains what to do when one is down. Tap a dot to see all three messages.
   reopening the app the same day shows "Continue Today". It is cleared when you finish, quit, or at midnight.
 - Beginner Path (Progress tab): 10 units each for German and European Portuguese, about 15 words/phrases per
   unit, added as cards, plus a role-play that sticks to the unit's words.
+  The tutor is told to use only the unit's words, earlier units' words, small grammar words, numbers and names; if it must use one
+  new word it puts the English in [brackets], once. A grey "Beyond this unit's words" note lists the words that slipped through,
+  not counting names, numbers, look-alike words (Hotel, Restaurant, informação ...) or words glossed in brackets (lists: FREE in index.html).
   Each unit also has a short grammar note (3-5 lines) and 5 fill-in-the-blank drills, written by hand in path-data.js
   (the GRAMMAR table at the bottom; no AI wrote them). The note opens before every role-play (and before Today's
   role-play); "📖 Grammar" on a unit opens it any time. German: sein/haben, articles, word order. Portuguese (Portugal):

@@ -539,7 +539,7 @@ function unitPrompt(u, focus) {   // focus: today's new words (a short 3-minute 
   const ending = focus
     ? `This is a SHORT practice of about 3 minutes, about 5 learner replies. TODAY'S FOCUS WORDS: ${focus.join(' | ')}. Work them into your lines and questions from your very first turn and keep steering the learner to use them. After about 5 learner replies, wrap up warmly in ${cfg.native} and name the phrases they should review.`
     : `After about 8 learner replies, wrap up warmly in ${cfg.native}, name the phrases they should review, and set "unit_done" to true.`;
-  return `Mode: BEGINNER PATH ROLE-PLAY, unit "${u.title}" (goal: ${u.goal}). You play ${u.role}. The learner is a complete beginner who has just studied the unit's words. Speak ONLY ${cfg.target}${lang === 'pt' ? ' (European Portuguese from Portugal, never Brazilian)' : ''} using ONLY the vocabulary below, building every line from the UNIT WORDS (you may also reuse words from EARLIER UNITS, and names). Never use any other word. One or two very short sentences per turn, then ONE simple question the learner can answer with these words. If they are stuck, give ONE hint made of unit words. If they use a word outside the lists, accept it but steer back. ${ending}
+  return `Mode: BEGINNER PATH ROLE-PLAY, unit "${u.title}" (goal: ${u.goal}). You play ${u.role}. The learner is a complete beginner who has just studied the unit's words. Speak ONLY ${cfg.target}${lang === 'pt' ? ' (European Portuguese from Portugal, never Brazilian)' : ''}. VOCABULARY RULE: every word you write must be one of the UNIT WORDS, the EARLIER UNITS words, the SMALL WORDS, a number, or a person's name. No other word is allowed, not even a common one. Build each line from the UNIT WORDS first. Before you answer, check each word against the lists and rewrite the line if one is missing; if you cannot say it with the lists, say something simpler. Only if you really cannot avoid ONE new word, put its English right after it in square brackets, once, like this: ${lang === 'pt' ? 'quarto [room]' : 'Zimmer [room]'}; never more than one new word per reply, and never gloss the same word twice. One or two very short sentences per turn, then ONE simple question the learner can answer with these words. If they are stuck, give ONE hint made of unit words. If they use a word outside the lists, accept it but steer back. ${ending}
 SMALL WORDS YOU MAY ALSO USE: ${FUNC[lang] || ''}
 UNIT WORDS: ${words([u])}
 EARLIER UNITS: ${words(before) || '(none)'}`;
@@ -740,7 +740,7 @@ function renderAI(obj, fresh) {
     box.appendChild(h);
   }
   if (fresh && (cfg.mode === 'unit' || cfg.mode === 'today')) {   // role-play promised to stay inside the unit's words: say so when it did not
-    const x = unitStray(obj.reply || '', cfg.mode === 'today' ? tdy?.unit : undefined);
+    const x = unitStray(obj.reply || '', cfg.mode === 'today' ? tdy?.unit : undefined, { before:tutorTexts() });
     if (x.length) box.appendChild(el('div', 'note', `Beyond this unit's words: ${x.join(', ')}`));
   }
   addMsg('ai', obj.reply, box);
@@ -1403,12 +1403,45 @@ const FUNC = {   // small grammar words the role-play partner may use besides th
   pt:'eu tu ele ela nós vocês eles elas é são sou és estou estás está um uma uns umas o a os as de do da em no na para por com e ou mas não sim que como onde quem quando qual quanto muito mais menos também aqui já'
 };
 const stem = w => w.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/ß/g, 'ss').slice(0, 4);
-function unitStray(text, u = currentUnit()) {   // words in a tutor line that are not in the unit's vocabulary (earlier units and small grammar words are fine). A hint, not a grader.
+// Words that never count as "beyond this unit": numbers, a few names and places, and words that look the same as in English.
+// (Anything the tutor glosses in brackets, "Zimmer [room]", is fine too, from the first time it is glossed on.)
+const FREE = {
+  de:{ numbers:'null eins ein zwei drei vier fünf sechs sieben acht neun zehn elf zwölf dreizehn vierzehn fünfzehn sechzehn siebzehn achtzehn neunzehn zwanzig dreißig vierzig fünfzig sechzig siebzig achtzig neunzig hundert tausend euro cent erste zweite dritte',
+       names:'Herr Frau Fräulein Dr Anna Maria Peter Hans Tom Max Lisa Julia Sara Sarah Paul Klaus Jan Eva Lena Lukas Felix Emma Mia Ben Leon Berlin München Wien Hamburg Köln Zürich Deutschland Österreich Schweiz Europa England Amerika',
+       cognates:'hotel restaurant taxi bus tee kaffee cola pizza pasta salat banane orange apfel telefon handy familie problem name information musik sport tennis fußball foto film kino park bank post toilette tourist student minute sekunde moment ok okay hallo' },
+  pt:{ numbers:'zero um uma dois duas três quatro cinco seis sete oito nove dez onze doze treze catorze quinze dezasseis dezassete dezoito dezanove vinte trinta quarenta cinquenta sessenta setenta oitenta noventa cem cento mil euro euros cêntimo cêntimos primeiro primeira segundo segunda',
+       names:'Ana Maria João Pedro Rui Inês Sofia Miguel Carlos Tiago Diogo Beatriz Rita Marta Lisboa Porto Faro Coimbra Braga Portugal Espanha Europa Inglaterra América',
+       cognates:'hotel restaurante táxi taxi café chá cola pizza massa salada banana laranja telefone telemóvel família problema nome informação música desporto ténis futebol foto filme cinema parque banco turista estudante minuto momento ok olá' }
+};
+const NAME_CUE = /(?:\b(?:Herr|Frau|Fräulein|Dr|heiße|heisse|heißt|heisst|heißen|Name ist|chamo-me|chamo|chama-se|chamas|Sr|Sra|Dona|Dom|senhor|senhora)\.?\s+)([\p{Lu}][\p{L}'’-]*(?:\s+[\p{Lu}][\p{L}'’-]*)*)/gu;   // a name after "Herr", "heiße", "chamo-me" ... (first and last name)
+const NUM_COMPOUND = /^(ein|zwei|drei|vier|fünf|funf|sechs|sieben|acht|neun)und(zwanzig|dreißig|dreissig|vierzig|fünfzig|funfzig|sechzig|siebzig|achtzig|neunzig)$/;
+const COG_SUFFIX = { de:/(ion|ionen|ität|ismus|ieren)$/i, pt:/(?<!e)(ição|ação|ução|ições|ações|uções|dade|dades|ismo|ista|ário|ório)$/i };   // not -eição: refeição is "meal", not a cognate
+function glossedStems(texts) {   // words that got an English gloss in brackets, e.g. "Zimmer [room]" -> stem of Zimmer
+  const g = new Set();
+  for (const t of texts) t.replace(/([\p{L}][\p{L}'’-]*)\s*[\[(][^\])]*[\])]/gu, (m, w) => { g.add(stem(w)); return m; });
+  return g;
+}
+const tutorTexts = () => history.filter(m => m.role === 'assistant').slice(-30).map(m => { try { return JSON.parse(m.content).reply || ''; } catch { return m.content || ''; } });
+function unitStray(text, u = currentUnit(), opts = {}) {   // words in a tutor line that are not in the unit's vocabulary (earlier units, small grammar words, names, numbers, cognates and bracket-glossed words are fine). A hint, not a grader.
   const us = unitsHere();
   if (!us || !u) return [];
-  const ok = new Set([...us.slice(0, us.indexOf(u) + 1).flatMap(x => x.items.map(i => i[0])), FUNC[lang] || ''].join(' ').match(/[\p{L}]+/gu).map(stem));
+  const fr = FREE[lang] || { numbers:'', names:'', cognates:'' };
+  const ok = new Set([...us.slice(0, us.indexOf(u) + 1).flatMap(x => x.items.map(i => i[0])), FUNC[lang] || '', fr.numbers, fr.cognates].join(' ').match(/[\p{L}]+/gu).map(stem));
+  const names = new Set(fr.names.split(' ').map(stem));
+  for (const m of text.matchAll(NAME_CUE)) for (const n of m[1].split(/\s+/)) names.add(stem(n));
+  const glossed = glossedStems([...(opts.before || []), text]);
+  const body = text.replace(/[\[(][^\])]*[\])]/g, ' ');   // the English inside brackets is not target-language text
   const seen = new Set();
-  return (text.match(/[\p{L}]+/gu) || []).filter(w => { const s = stem(w); if (ok.has(s) || seen.has(s)) return false; seen.add(s); return true; });
+  const out = [];
+  for (const m of body.matchAll(/[\p{L}][\p{L}'’]*/gu)) {
+    const w = m[0], s = stem(w), low = w.toLowerCase();
+    if (ok.has(s) || names.has(s) || glossed.has(s) || seen.has(s)) continue;
+    if (NUM_COMPOUND.test(low) || (COG_SUFFIX[lang] || /$^/).test(low)) continue;
+    const before = body.slice(0, m.index).trimEnd();
+    if (lang === 'pt' && /^\p{Lu}/u.test(w) && before && !/[.!?¿¡:]$/.test(before)) continue;   // Portuguese does not capitalise ordinary words: a capital in mid-sentence is a name
+    seen.add(s); out.push(w);
+  }
+  return out;
 }
 const unitsHere = () => (typeof PATH !== 'undefined' && PATH[lang]) || null;
 function unitStatus(u) {

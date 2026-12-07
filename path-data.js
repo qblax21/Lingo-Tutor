@@ -121,7 +121,7 @@ const GRAMMAR = {
   de2: { note:{ title:'Numbers and counting things', lines:[
       'Say the number, then the thing: zwei Kaffee, drei Bier, zehn Euro.',
       '13 to 19 are the digit + zehn: dreizehn, vierzehn, fünfzehn (sechzehn and siebzehn lose a few letters).',
-      'Tens end in -zig: zwanzig, dreißig, vierzig. hundert is 100.',
+      'Tens end in -zig: zwanzig, vierzig, fünfzig (but 30 is dreißig, with -ßig). hundert is 100.',
       'One is eins when you count, but ein/eine in front of a noun: ein Kaffee, eine Suppe.'] },
     drills:[['Eins, zwei, ___, vier.','drei','One, two, three, four.'],['Fünf plus fünf ist ___.','zehn','Five plus five is ten.'],['Zehn plus zwei ist ___.','zwölf','Ten plus two is twelve.'],
       ['Zehn Euro und zehn Euro sind ___ Euro.','zwanzig','Ten euros and ten euros are twenty euros.'],['Vier plus ___ ist elf.','sieben','Four plus seven is eleven.']] },
@@ -138,7 +138,7 @@ const GRAMMAR = {
       'ist goes with one thing, sind with several: Wo sind die Toiletten?',
       'links, rechts, geradeaus, hier and dort never change.'] },
     drills:[['Wo ___ der Bahnhof? (sein)','ist','Where is the station?'],['Die Apotheke ___ dort. (sein)','ist','The pharmacy is there.'],['Wo ___ die Toiletten? (sein)','sind','Where are the toilets?'],
-      ['Der Supermarkt ist ___. (far)','weit','The supermarket is far.'],['Das Hotel ist ___. (on the right)','rechts','The hotel is on the right.']] },
+      ['Der Supermarkt ist ___. (far)',['weit','weit weg'],'The supermarket is far.'],['Das Hotel ist ___. (on the right)','rechts','The hotel is on the right.']] },
   de5: { note:{ title:'haben (to have)', lines:[
       'haben is irregular: ich habe · du hast · er/sie/es hat · wir haben · ihr habt · sie/Sie haben.',
       'After haben, masculine ein becomes einen: Ich habe einen Bruder. Feminine and neuter stay: eine Schwester, ein Kind.',
@@ -155,7 +155,7 @@ const GRAMMAR = {
   de7: { note:{ title:'Yes/no questions and kein', lines:[
       'A yes/no question starts with the verb: Haben Sie Brot? Ist das teuer?',
       'A statement keeps the verb second: Das ist teuer. Ich nehme das.',
-      'To say "no / not any" in front of a noun use kein: Ich habe kein Geld. Feminine and plural use keine: Ich habe keine Tasche.'] },
+      'To say "no / not any" in front of a noun use kein, which works like ein: Ich habe kein Geld. Feminine and plural use keine: Ich habe keine Tasche. After haben, masculine becomes keinen: Ich habe keinen Hund.'] },
     drills:[['___ Sie Brot? (haben)','Haben','Do you have bread?'],['___ das teuer? (sein)','Ist','Is that expensive?'],['Das ___ billig. (sein)','ist','That is cheap.'],
       ['Ich habe ___ Geld. (no)','kein','I have no money.'],['Ich ___ das. (nehmen: I\'ll take it)','nehme','I\'ll take that.']] },
   de8: { note:{ title:'möchte and können plus an infinitive', lines:[

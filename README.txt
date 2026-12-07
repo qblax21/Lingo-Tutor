@@ -4,11 +4,14 @@ Lingo Tutor - free, runs on your own PC
 2. Download a model (your RTX 3060 + 32 GB RAM handles a 7-8B model well). In PowerShell:
      ollama pull qwen2.5:7b
    (Good alternatives: llama3.1:8b, gemma2:9b. Smaller/faster: llama3.2:3b)
-3. Allow the page to talk to Ollama. Because index.html opens from a file, Ollama must accept
-   any origin. Run once in PowerShell, then fully quit and restart Ollama (tray icon -> Quit):
-     setx OLLAMA_ORIGINS "*"
-4. Double-click index.html, open Settings, pick "Local model (Ollama)",
-   set your language, Save.
+3. Start the app with start.bat (or the autostart task below) and open http://localhost:8090 . The app talks to Ollama
+   through its own server, which needs no special setting. If a web page ever needs to call Ollama directly, allow
+   only that page's origins, never "*". Run once in PowerShell, then fully quit and restart Ollama (tray icon -> Quit):
+     setx OLLAMA_ORIGINS "http://localhost:8090,http://127.0.0.1:8090,https://<your-pc>.<your-tailnet>.ts.net:10000"
+   (drop the last entry if you do not use Tailscale). autostart.ps1 sets this list itself, working out the Tailscale
+   name at run time. Opening index.html straight from the disk (a file:// page, whose origin is "null") is no longer
+   allowed; add "null" to the list if you really want that.
+4. Open the app, go to Settings, pick "Local model (Ollama)", set your language, Save.
 
 Nothing leaves your computer and there is no cost.
 

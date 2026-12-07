@@ -15,7 +15,7 @@ Nothing leaves your computer and there is no cost.
 --- Local voice (optional, already set up on this PC) ---
 Whisper (listening) and Piper (speaking) run from voice-venv, which start.bat uses automatically.
 To rebuild it:
-  C:\Users\Owner\miniconda3\python.exe -m venv voice-venv
+  python -m venv voice-venv        (use your own Python 3 install; on Windows "py -m venv voice-venv" also works)
   voice-venv\Scripts\python.exe -m pip install -r requirements-voice.txt
 Piper voices go in the voices folder (.onnx + .onnx.json), e.g. de_DE-thorsten-high, pt_PT-tugao-medium.
 Download more from https://huggingface.co/rhasspy/piper-voices (the filename starts with the language code,

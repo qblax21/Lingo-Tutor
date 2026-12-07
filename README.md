@@ -44,8 +44,9 @@ explains what to do when one is down. Tap a dot to see all three messages.
   The list is BR_WORDS / BR_GERUND in index.html if you want to add words. Browser voice also uses pt-PT now.
 - Listen cards: about one review in four of a vocabulary card (once it is past its first review) is a Listen card: it
   plays the word or phrase with the local voice at normal speed, the replay button plays it slowly, and you type what
-  you hear. Capitals and punctuation are forgiven; a missing or wrong accent or umlaut (schon for schön) is not, and the
-  difference is underlined. Pronunciation ("say") and "fix the sentence" cards never turn into Listen cards.
+  you hear. Capitals and punctuation are forgiven. If only an accent, umlaut or ß is off (schon for schön) the answer
+  still counts, with a yellow "Almost: watch the accent" note, the characters underlined, and an "accent or umlaut"
+  mistake logged. Settings > "Strict accents" (off by default) makes that count as wrong instead. Same for the grammar drills. Pronunciation ("say") and "fix the sentence" cards never turn into Listen cards.
 - Today (the button at the top, next to the languages): about 10 minutes. 1) up to 10 due cards, most overdue first;
   2) 5 new words from your current Beginner Path unit (see it, hear it, type it, then one quick check each);
   3) a 3-minute role-play built around those words (counts toward the unit's role-play messages);

@@ -70,6 +70,7 @@
   .unit { padding:10px 0; border-bottom:1px solid var(--line); }
   .unit .row { flex-wrap:wrap; margin-top:8px; }
   .todaysteps span { margin-right:12px; color:var(--mute); } .todaysteps .now { color:var(--ink); font-weight:700; } .todaysteps .past { text-decoration:line-through; }
+  .almost { color:#d9a400; font-weight:600; }
   .ptnote { color:var(--warn); font-size:13px; margin-bottom:4px; }
   .miss { color:var(--bad); text-decoration:underline; font-weight:700; }
   .art-der { color:#2f6fed; } .art-die { color:#d6336c; } .art-das { color:#2f9e44; }
@@ -142,6 +143,11 @@
       <select id="reveal">
         <option value="tap">Hidden until I tap (you learn more by trying first)</option>
         <option value="show">Always show</option>
+      </select>
+      <label>Strict accents (Listen cards and grammar drills)</label>
+      <select id="strictAccents">
+        <option value="off">Off: a missing or wrong accent, umlaut or ß still counts as right, with a yellow note</option>
+        <option value="on">On: it counts as wrong</option>
       </select>
       <label>Scenario (optional)</label>
       <input id="scenario" placeholder="e.g. ordering at a café, job interview, free chat">
@@ -244,7 +250,7 @@ let pushTimer;
 // ---- what is saved ----
 // store = { v:1, lang, cfg:{shared settings}, langs:{ de:{ target, history, cards, profile, prefs:{level,scenario,mode} }, pt:{...} } }
 // Everything you learn (chat, cards, mistakes, plan, streak) lives under ONE language, so German and Portuguese never mix.
-const DEFAULTS = { premium:'on', mode:'chat', reveal:'tap', timed:false, voiceEngine:'local', autoSend:true, pauseSecs:3, provider:'ollama', ollamaModel:'qwen2.5:14b', key:'', target:'', native:'English', level:'Beginner', scenario:'', model:'claude-haiku-5-5' };
+const DEFAULTS = { strictAccents:'off', premium:'on', mode:'chat', reveal:'tap', timed:false, voiceEngine:'local', autoSend:true, pauseSecs:3, provider:'ollama', ollamaModel:'qwen2.5:14b', key:'', target:'', native:'English', level:'Beginner', scenario:'', model:'claude-haiku-5-5' };
 const LANG_DEFAULTS = { level:'Beginner', scenario:'', mode:'chat', pathUnit:'' };   // settings that belong to one language (plus its target name)
 const KNOWN = { de:'German', pt:'European Portuguese' };               // always offered in the quick switch
 const SHORT = { de:'German', pt:'Português (PT)' };
@@ -1211,7 +1217,7 @@ function gradeListen(given, answers) {   // capitals and punctuation never count
   if (!g) return { ok:false, empty:true };
   if (vs.some(v => same(v, g))) return { ok:true };
   const accents = vs.find(v => fold(v) === fold(g));
-  if (accents) return { ok:false, accents:true, want:accents, got:g };
+  if (accents) return cfg.strictAccents === 'on' ? { ok:false, accents:true, want:accents, got:g } : { ok:true, almost:true, accents:true, want:accents, got:g };   // only accents / umlauts / ß differ
   const best = vs.map(v => [lev(fold(v), fold(g)), v]).sort((x, y) => x[0] - y[0])[0][1];
   return { ok:false, want:best, got:g };
 }
@@ -1223,8 +1229,13 @@ function marked(want, bad) {   // the right answer with the characters you got w
   });
   return out;
 }
+function logMistake(tag, wrong, right) {   // into the learner's profile, so it feeds the weak spots the tutor sees
+  profile.mistakes = [...profile.mistakes, { t:Date.now(), tag, wrong:String(wrong).slice(0, 200), right:String(right).slice(0, 200) }].slice(-300);
+  save('profile', profile);
+}
+const logAccent = res => { if (res.accents) logMistake('accent or umlaut', res.got, res.want); };   // a slip counts as a mistake even when the answer is accepted
 function diffLines(l, res, say) {   // "You typed … / Correct …" with the wrong characters underlined in both
-  if (res.ok) return l.append(marked(tidy(say), []));
+  if (res.ok && !res.almost) return l.append(marked(tidy(say), []));
   if (res.got) l.append('You typed: ', marked(res.got, diffMarks(res.got, res.want)), el('br'));
   l.append('Correct: ', marked(res.want || tidy(say), res.got ? diffMarks(res.want, res.got) : []));
 }
@@ -1251,7 +1262,8 @@ function listenCard(c, v, body) {
   const done = (res) => {
     body.innerHTML = `<p id="cres"></p><p class="note" id="clisten"></p><p class="note" id="cmean"></p><p class="row" style="justify-content:center;flex-wrap:wrap" id="cbtns"></p>`;
     $('cres').className = res.ok ? 'good' : 'bad';
-    $('cres').textContent = res.ok ? '✓ Correct' : res.accents ? '✗ Right letters, wrong accent or umlaut' : res.empty ? '✗ No answer' : '✗ Not quite';
+    $('cres').textContent = res.ok ? '✓ Correct' : res.accents ? '✗ Right letters, wrong accent or umlaut (Strict accents is on)' : res.empty ? '✗ No answer' : '✗ Not quite';
+    if (res.almost) $('cres').after(el('p', 'almost', 'Almost: watch the accent'));
     diffLines($('clisten'), res, say);
     $('cmean').textContent = c.back;
     const next = el('button', 'primary', 'Next →'); next.onclick = () => grade(res.ok);
@@ -1261,7 +1273,7 @@ function listenCard(c, v, body) {
     if (!res.ok && !res.accents) { const own = el('button', '', 'I was right'); own.onclick = () => grade(true); $('cbtns').append(own); }   // an accent slip cannot be overruled: that is what this card trains
     $('cbtns').append(next); next.focus();
   };
-  const check = () => { const g = $('cans').value; if (!tidy(g)) return $('cans').focus(); done(gradeListen(g, v.words)); };
+  const check = () => { const g = $('cans').value; if (!tidy(g)) return $('cans').focus(); const res = gradeListen(g, v.words); logAccent(res); done(res); };
   $('ccheck').onclick = check;
   $('cskip').onclick = () => done({ ok:false, empty:true, want:tidy(say) });
   $('cans').addEventListener('keydown', e => { if (e.key === 'Enter') check(); });
@@ -1429,8 +1441,10 @@ function showGrammar(u, onStart) {
     [...$('gramDrills').children].forEach((row, i) => {
       const a = u.drills[i][1], res = gradeListen(inputs[i].value, Array.isArray(a) ? a : [a]);
       if (res.ok) score++;
-      row.fb.className = 'note ' + (res.ok ? 'good' : 'bad');
-      row.fb.textContent = res.ok ? '✓' : inputs[i].value.trim() ? `✗ ${res.accents ? 'watch the accent: ' : ''}${Array.isArray(a) ? a[0] : a}` : `– ${Array.isArray(a) ? a[0] : a}`;
+      if (res.accents && row.logged !== res.got) { row.logged = res.got; logAccent(res); }   // once per different answer, not once per press of Check
+      row.fb.className = 'note ' + (res.almost ? 'almost' : res.ok ? 'good' : 'bad');
+      if (res.almost) row.fb.replaceChildren('Almost: watch the accent: ', marked(res.want, diffMarks(res.want, res.got)));
+      else row.fb.textContent = res.ok ? '✓' : inputs[i].value.trim() ? `✗ ${res.accents ? 'watch the accent: ' : ''}${Array.isArray(a) ? a[0] : a}` : `– ${Array.isArray(a) ? a[0] : a}`;
     });
     $('gramScore').textContent = `${score} of ${u.drills.length} right${score === u.drills.length ? ' 🎉' : ''}`;
     const p = (profile.path[u.id] ||= { turns:0 });
@@ -1544,9 +1558,10 @@ function introWord(w) {   // meet a new word: see it, hear it, type it once
   const go = () => { t.i++; todayStep(); };
   const check = () => {
     const g = $('cans').value; if (!tidy(g)) return $('cans').focus();
-    const res = gradeListen(g, listenWords(c));
+    const res = gradeListen(g, listenWords(c)); logAccent(res);
     body.innerHTML = `<p id="cres"></p><p class="note" id="clisten"></p><p id="cbtns"></p>`;
     $('cres').className = res.ok ? 'good' : 'bad'; $('cres').textContent = res.ok ? '✓ Got it' : res.accents ? 'Look at the accents' : 'Look closely';
+    if (res.almost) $('cres').after(el('p', 'almost', 'Almost: watch the accent'));
     diffLines($('clisten'), res, say);
     const next = el('button', 'primary', 'Next →'); next.onclick = go; $('cbtns').append(next); next.focus();
   };

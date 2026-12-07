@@ -367,8 +367,9 @@ function renderLangBar() {
   add.onclick = () => { const n = (prompt('Which language do you want to add?') || '').trim(); if (n) switchTo(langId(n), n); };
   if (store) {
     const going = tdy && tdy.stage !== 'summary';
-    const tb = el('button', 'primary', going ? '📅 Today: continue' : todayDone() ? '📅 Today ✓' : '📅 Today');
-    tb.title = going ? 'Carry on with today\'s session' : `About 10 minutes: due cards, ${TODAY.words} new words, a ${TODAY.roleSecs / 60}-minute role-play, a summary`;
+    const resumable = !tdy && !!savedToday();
+    const tb = el('button', 'primary', going || resumable ? '📅 Continue Today' : todayDone() ? '📅 Today ✓' : '📅 Today');
+    tb.title = going || resumable ? 'Carry on with today\'s session where you left off' : `About 10 minutes: due cards, ${TODAY.words} new words, a ${TODAY.roleSecs / 60}-minute role-play, a summary`;
     tb.onclick = startToday;
     bar.append(tb);
   }
@@ -499,7 +500,7 @@ function logTurn(obj) {   // called after each real user message has been graded
   if (!profile.days.includes(today())) profile.days.push(today());
   const u = cfg.mode === 'unit' ? currentUnit() : cfg.mode === 'today' && tdy?.unit;
   if (u) (profile.path[u.id] ||= { turns:0 }).turns++;   // a role-play message sent in this unit (Today's role-play counts too)
-  if (tdy?.stage === 'role') { tdy.msgs++; tdy.errs.push(...ms.map(m => ({ wrong:String(m.wrong), right:String(m.right) }))); }
+  if (tdy?.stage === 'role') { tdy.msgs++; tdy.errs.push(...ms.map(m => ({ wrong:String(m.wrong), right:String(m.right) }))); saveToday(); }
   profile.turns = profile.turns.slice(-200); profile.mistakes = profile.mistakes.slice(-300); profile.days = profile.days.slice(-400);
   save('profile', profile);
 }
@@ -680,7 +681,7 @@ function renderAI(obj, fresh) {
   const box = document.createElement('div');
   box.className = 'note';
   if (lang === 'pt') {   // the tutor is told to use Portugal forms; when a Brazilian one slips through, say so next to the message
-    const found = brazilForms([obj.reply, obj.correction, ...(obj.vocab || []).map(v => v && v.word)].filter(x => typeof x === 'string').join('\n'));
+    const found = brazilForms([obj.reply, ...(obj.vocab || []).map(v => v && v.word)].filter(x => typeof x === 'string').join('\n'));
     if (found.length) box.append(el('div', 'ptnote', 'PT-PT: ' + found.join(' · ')));
   }
   if (obj.correction) {
@@ -1514,11 +1515,39 @@ function todayPlan() {
   const due = dueCards().filter(c => !skip.has(c.front)).sort((a, b) => a.due - b.due).slice(0, TODAY.reviews).map(c => c.front);   // most overdue first
   return { unit:u, fresh, due };
 }
+// A Today session in progress is saved with the learner's profile (so per person and per language): step, card queue, new words, time left.
+// A reload, or opening it on another device the same day, offers "Continue Today". It is cleared when the session is finished or quit, and at midnight.
+function saveToday() {
+  const t = tdy;
+  if (!t || t.stage === 'summary' || t.recorded) return;
+  const { unit, ...rest } = t;
+  profile.today = { ...rest, unitId:unit?.id || '', roleLeft:t.stage === 'role' ? Math.max(0, t.roleEnd - Date.now()) : null, saved:Date.now() };
+  save('profile', profile);
+}
+function savedToday() {   // today's unfinished session, if there is one (an older day's is dropped)
+  const s = profile.today;
+  if (!s) return null;
+  if (s.date !== today()) { profile.today = null; save('profile', profile); return null; }
+  return s;
+}
+function resumeToday(s) {
+  const { unitId, roleLeft, saved, ...rest } = s;
+  tdy = { ...rest, unit:(unitsHere() || []).find(u => u.id === unitId) || null, lang, who };
+  stopActivity();
+  if (tdy.stage === 'role') {
+    tdy.roleEnd = Date.now() + (roleLeft ?? TODAY.roleSecs * 1000);   // the clock was paused while it was closed
+    cfg.mode = 'today'; $('mode').value = 'today'; save();
+    show('chat'); renderToday();
+  } else show('cards');
+  renderLangBar();
+}
 function startToday() {
   if (busy) { $('status').textContent = 'Wait for the tutor to finish answering first.'; return; }
+  const saved = tdy ? null : savedToday();
+  if (saved) return resumeToday(saved);
   if (!tdy) {
     const p = todayPlan();
-    tdy = { lang, who, unit:p.unit, due:p.due, fresh:p.fresh, words:[], focus:[], stage:'review', i:0, t0:Date.now(), prevMode:cfg.mode,
+    tdy = { date:today(), lang, who, unit:p.unit, due:p.due, fresh:p.fresh, words:[], focus:[], stage:'review', i:0, t0:Date.now(), prevMode:cfg.mode,
             stats:{ reviewed:0, right:0, missed:[], checked:0, checkRight:0 }, msgs:0, errs:[] };
     stopActivity();
   }
@@ -1582,6 +1611,7 @@ function introWord(w) {   // meet a new word: see it, hear it, type it once
 }
 function startRole() {   // the unit's grammar note comes first; the 3 minutes start when you tap Start
   const t = tdy;
+  saveToday();   // the cards are done; a reload now comes back to the grammar note, not to the last card
   const begin = () => {
     if (tdy !== t) return;
     t.stage = 'role'; t.focus = t.words.length ? t.words : weakWords(5);
@@ -1600,7 +1630,7 @@ function restoreMode() {
 function recordToday() {   // finishing a Today session counts as a practice day for this person and language
   const t = tdy;
   if (t.recorded) return;
-  t.recorded = true; restoreMode();
+  t.recorded = true; restoreMode(); profile.today = null;   // finished: nothing left to continue
   if (!profile.days.includes(today())) profile.days.push(today());
   profile.sessions = [...(profile.sessions || []), { date:today(), mins:Math.max(1, Math.round((Date.now() - t.t0) / 60000)), reviewed:t.stats.reviewed, right:t.stats.right,
     words:t.words.length, msgs:t.msgs, errors:t.errs.length }].slice(-90);
@@ -1617,8 +1647,9 @@ function skipToday() {   // jump to the next part
   else return;
   todayStep();
 }
-function quitToday() {   // leave without finishing
+function quitToday(forget) {   // leave without finishing; the session stays saved (to continue) unless forget is set
   if (!tdy) return;
+  if (forget) profile.today = null; else saveToday();
   restoreMode(); tdy = null; save(); renderToday(); renderLangBar();
 }
 function endToday(tab) { tdy = null; renderToday(); renderLangBar(); show(tab); }
@@ -1627,6 +1658,7 @@ function renderToday() {
   clearInterval(todayTimer);
   bar.classList.toggle('hidden', !t); cb.classList.toggle('hidden', !(t && t.stage === 'role'));
   if (!t) return;
+  saveToday();   // every step change is saved, so a reload can continue from here
   const steps = ['Review', 'New words', 'Role-play', 'Summary'], now = { review:0, new:1, check:1, role:2, summary:3 }[t.stage];
   const sp = el('div', 'todaysteps');
   steps.forEach((s, i) => sp.append(el('span', i === now ? 'now' : i < now ? 'past' : '', `${i + 1}. ${s}`)));
@@ -1634,7 +1666,7 @@ function renderToday() {
   const row = el('div', 'row'); row.style.marginTop = '6px';
   if (detail) row.append(el('span', 'note', detail));
   if (t.stage === 'review' || t.stage === 'new' || t.stage === 'check') { const k = el('button', '', 'Skip this part'); k.onclick = skipToday; row.append(k); }
-  if (t.stage !== 'summary') { const q = el('button', '', 'Quit Today'); q.onclick = () => { if (confirm('Leave Today? What you have answered so far is kept.')) { quitToday(); show('cards'); } }; row.append(q); }
+  if (t.stage !== 'summary') { const q = el('button', '', 'Quit Today'); q.onclick = () => { if (confirm('Quit Today and forget where you are in it? (What you have answered so far is kept. To carry on later instead, just leave this page: the Today button will say Continue Today.)')) { quitToday(true); show('cards'); } }; row.append(q); }
   bar.replaceChildren(sp, row);
   if (t.stage === 'role') {
     const clock = el('b'), tick = () => { const left = Math.max(0, Math.round((t.roleEnd - Date.now()) / 1000)); clock.textContent = left ? `⏳ ${mmss(left)} left` : "⏳ Time's up: finish your answer, then tap Finish"; };
@@ -1644,7 +1676,7 @@ function renderToday() {
     const use = el('div', 'note', 'Try to use: ' + (t.focus.length ? t.focus.join(' · ') : 'what you know'));
     const btns = el('div', 'row'); btns.style.marginTop = '6px'; btns.append(fin, skip);
     cb.replaceChildren(top, use, btns);
-    tick(); todayTimer = setInterval(tick, 1000);
+    let n = 0; tick(); todayTimer = setInterval(() => { tick(); if (++n % 15 === 0) saveToday(); }, 1000);   // the time left is saved every 15 s
   }
 }
 function renderSummary() {
@@ -1705,6 +1737,7 @@ async function checkHealth() {
   renderHealth();
 }
 setInterval(() => { if (!document.hidden) checkHealth(); }, 30000);
+setInterval(() => { if (store && !tdy && profile.today && profile.today.date !== today()) { profile.today = null; save('profile', profile); renderLangBar(); } }, 60000);   // a saved Today session ends at midnight
 
 // ---------- init ----------
 function refreshUI() {

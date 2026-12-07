@@ -54,6 +54,8 @@ explains what to do when one is down. Tap a dot to see all three messages.
   3) a 3-minute role-play built around those words (counts toward the unit's role-play messages);
   4) a summary. Finishing it counts as a practice day for that person and language, so it feeds the streak.
   "Skip this part" and "Quit Today" are always there; the Today button turns to ✓ once you have finished one today.
+  Progress is saved for each person and language (step, card queue, new words, time left in the role-play), so a reload or
+  reopening the app the same day shows "Continue Today". It is cleared when you finish, quit, or at midnight.
 - Beginner Path (Progress tab): 10 units each for German and European Portuguese, about 15 words/phrases per
   unit, added as cards, plus a role-play that sticks to the unit's words.
   Each unit also has a short grammar note (3-5 lines) and 5 fill-in-the-blank drills, written by hand in path-data.js

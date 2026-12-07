@@ -653,16 +653,27 @@ const BR_GERUND = new RegExp(`(?<![\\p{L}])(${ESTAR})\\s+((?:me|te|se|nos|lhe|lh
 const NOT_GERUND = /^(quando|segundo|mundo|fundo|profundo|redondo|vagabundo|moribundo)$/i;
 const gerundToInf = g => { g = g.toLowerCase(); return g === 'pondo' ? 'pôr' : /ondo$/.test(g) ? g.slice(0, -4) + 'or' : g === 'indo' ? 'ir' : g.slice(0, -4) + (/ando$/.test(g) ? 'ar' : /endo$/.test(g) ? 'er' : 'ir'); };
 const QUOTING = /(?:não|nunca|em vez de|instead of|not|unlike|brazil\w*|brasil\w*|ao contrário)\W+(?:\S+\W+){0,3}$/i;   // "diz-se autocarro, não ônibus": naming the wrong form on purpose is fine
-function brazilForms(text) {   // ['estou falando → estou a falar', 'ônibus → autocarro']
-  const out = [], add = s => { if (!out.includes(s)) out.push(s); };
+function brazilPairs(text) {   // [{ said:'estou falando', use:'estou a falar' }, { said:'ônibus', use:'autocarro' }]
+  const out = [], add = (said, use) => { if (!out.some(o => o.said === said && o.use === use)) out.push({ said, use }); };
   for (const m of text.matchAll(BR_GERUND)) {
     if (NOT_GERUND.test(m[3]) || QUOTING.test(text.slice(Math.max(0, m.index - 45), m.index))) continue;
     const clitic = (m[2] || '').trim();
-    add(`${m[0]} → ${m[1]} a ${gerundToInf(m[3])}${clitic ? '-' + clitic : ''}`);
+    add(m[0], `${m[1]} a ${gerundToInf(m[3])}${clitic ? '-' + clitic : ''}`);
   }
   for (const [re, use] of BR_WORDS) for (const m of text.matchAll(re))
-    if (!QUOTING.test(text.slice(Math.max(0, m.index - 45), m.index))) add(`${m[0]} → ${use}`);
+    if (!QUOTING.test(text.slice(Math.max(0, m.index - 45), m.index))) add(m[0], use);
   return out;
+}
+const brazilForms = text => brazilPairs(text).map(o => `${o.said} → ${o.use}`);   // ['estou falando → estou a falar', 'ônibus → autocarro']
+// The same check on what the learner writes: the orange note next to it, and a 'pt-br form' mistake so it feeds the weak spots.
+const ptNote = text => { const f = lang === 'pt' ? brazilForms(text) : []; return f.length ? el('div', 'ptnote', 'PT-PT: ' + f.join(' · ')) : null; };
+const logBrazil = text => { if (lang === 'pt') for (const o of brazilPairs(text)) logMistake('pt-br form', o.said, o.use); };
+function brazilTyped(typed, expected, after) {   // a typed card answer; not flagged if the card's own answer contains that form
+  if (lang !== 'pt') return;
+  const pairs = brazilPairs(typed).filter(o => !expected.toLowerCase().includes(o.said.toLowerCase()));
+  if (!pairs.length) return;
+  for (const o of pairs) logMistake('pt-br form', o.said, o.use);
+  after.after(el('div', 'ptnote', 'PT-PT: ' + pairs.map(o => `${o.said} → ${o.use}`).join(' · ')));
 }
 
 function renderAI(obj, fresh) {
@@ -1022,7 +1033,7 @@ async function ask(userText, hidden = false) {
   busy = true; $('send').disabled = true; $('status').textContent = '';
   stopTimer();
   if (userText) {
-    if (!hidden) addMsg('me', userText);
+    if (!hidden) { addMsg('me', userText, ptNote(userText)); logBrazil(userText); }
     history.push({ role:'user', content:userText, hidden });
   }
   const wait = addMsg('ai', '…');
@@ -1075,7 +1086,7 @@ $('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftK
 function restoreLog() {
   for (const [i, m] of history.entries()) {
     if (m.hidden || (i === 0 && m.role === 'user' && m.content.startsWith('('))) continue;   // (older saves marked the opener only by its parentheses)
-    if (m.role === 'user') addMsg('me', m.content);
+    if (m.role === 'user') addMsg('me', m.content, ptNote(m.content));
     else renderAI(parse(m.content));
   }
 }
@@ -1144,7 +1155,7 @@ function showCard(card, force) {
   if (v.kind === 'listen') listenCard(current, v, body);
   else if (v.kind === 'type') {
     body.innerHTML = `<p><input id="cans" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type your answer…"></p><p><button id="ccheck" class="primary">Check</button> <button id="cskip">I don't know</button></p>`;
-    const check = () => { const r = checkAnswer($('cans').value, v.a); grading(r.ok, r.note); };
+    const check = () => { const typed = $('cans').value, r = checkAnswer(typed, v.a); grading(r.ok, r.note); brazilTyped(typed, v.a, $('cres')); };
     $('ccheck').onclick = check;
     $('cskip').onclick = () => grading(false);
     $('cans').addEventListener('keydown', e => { if (e.key === 'Enter') check(); });
@@ -1273,7 +1284,7 @@ function listenCard(c, v, body) {
     if (!res.ok && !res.accents) { const own = el('button', '', 'I was right'); own.onclick = () => grade(true); $('cbtns').append(own); }   // an accent slip cannot be overruled: that is what this card trains
     $('cbtns').append(next); next.focus();
   };
-  const check = () => { const g = $('cans').value; if (!tidy(g)) return $('cans').focus(); const res = gradeListen(g, v.words); logAccent(res); done(res); };
+  const check = () => { const g = $('cans').value; if (!tidy(g)) return $('cans').focus(); const res = gradeListen(g, v.words); logAccent(res); done(res); brazilTyped(g, v.a, $('cres')); };
   $('ccheck').onclick = check;
   $('cskip').onclick = () => done({ ok:false, empty:true, want:tidy(say) });
   $('cans').addEventListener('keydown', e => { if (e.key === 'Enter') check(); });
@@ -1562,7 +1573,7 @@ function introWord(w) {   // meet a new word: see it, hear it, type it once
     body.innerHTML = `<p id="cres"></p><p class="note" id="clisten"></p><p id="cbtns"></p>`;
     $('cres').className = res.ok ? 'good' : 'bad'; $('cres').textContent = res.ok ? '✓ Got it' : res.accents ? 'Look at the accents' : 'Look closely';
     if (res.almost) $('cres').after(el('p', 'almost', 'Almost: watch the accent'));
-    diffLines($('clisten'), res, say);
+    diffLines($('clisten'), res, say); brazilTyped(g, say, $('cres'));
     const next = el('button', 'primary', 'Next →'); next.onclick = go; $('cbtns').append(next); next.focus();
   };
   $('ccheck').onclick = check;

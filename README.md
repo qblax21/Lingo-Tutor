@@ -41,6 +41,8 @@ explains what to do when one is down. Tap a dot to see all three messages.
   autocarro, comboio, casa de banho, pequeno-almoço ...), and if a Brazilian form still slips into a tutor message
   (estou falando, ônibus, trem, banheiro, café da manhã, você, and a few more), a small orange "PT-PT: ..." note under
   that message gives the Portugal form. A wrong form that the tutor is naming on purpose ("not ônibus") is ignored.
+  The same check runs on your own chat messages and typed card answers (Cards, Listen, Today's new words): you get the
+  orange note and a "pt-br form" mistake is logged, so it shows up in "What I keep getting wrong" and the tutor's weak spots.
   The list is BR_WORDS / BR_GERUND in index.html if you want to add words. Browser voice also uses pt-PT now.
 - Listen cards: about one review in four of a vocabulary card (once it is past its first review) is a Listen card: it
   plays the word or phrase with the local voice at normal speed, the replay button plays it slowly, and you type what

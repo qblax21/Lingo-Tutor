@@ -576,7 +576,7 @@ async function callLLM(sys, messages, json = true) {
         method:'POST',
         body: JSON.stringify({ model:cfg.ollamaModel, stream:false, format:json ? 'json' : undefined, messages:[{ role:'system', content:sys }, ...messages] })
       });
-    } catch { throw new Error("Can't reach Ollama at localhost:11434. Is it installed and running? (see README.txt)"); }
+    } catch { throw new Error("Can't reach Ollama at localhost:11434. Is it installed and running? (see README.md)"); }
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || res.statusText);
     return data.message.content;

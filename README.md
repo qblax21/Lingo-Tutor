@@ -1,88 +1,127 @@
-Lingo Tutor - free, runs on your own PC
+# Lingo Tutor
+
+Free, runs on your own PC.
+
+## Setup
 
 1. Install Ollama: https://ollama.com/download (Windows installer).
 2. Download a model (your RTX 3060 + 32 GB RAM handles a 7-8B model well). In PowerShell:
-     ollama pull qwen2.5:7b
-   (Good alternatives: llama3.1:8b, gemma2:9b. Smaller/faster: llama3.2:3b)
-3. Start the app with start.bat (or the autostart task below) and open http://localhost:8090 . The app talks to Ollama
+
+   ```powershell
+   ollama pull qwen2.5:7b
+   ```
+
+   (Good alternatives: `llama3.1:8b`, `gemma2:9b`. Smaller/faster: `llama3.2:3b`)
+3. Start the app with `start.bat` (or the autostart task below) and open http://localhost:8090. The app talks to Ollama
    through its own server, which needs no special setting. If a web page ever needs to call Ollama directly, allow
-   only that page's origins, never "*". Run once in PowerShell, then fully quit and restart Ollama (tray icon -> Quit):
-     setx OLLAMA_ORIGINS "http://localhost:8090,http://127.0.0.1:8090,https://<your-pc>.<your-tailnet>.ts.net:10000"
-   (drop the last entry if you do not use Tailscale). autostart.ps1 sets this list itself, working out the Tailscale
-   name at run time. Opening index.html straight from the disk (a file:// page, whose origin is "null") is no longer
-   allowed; add "null" to the list if you really want that.
-4. Open the app, go to Settings, pick "Local model (Ollama)", set your language, Save.
+   only that page's origins, never `"*"`. Run once in PowerShell, then fully quit and restart Ollama (tray icon → Quit):
+
+   ```powershell
+   setx OLLAMA_ORIGINS "http://localhost:8090,http://127.0.0.1:8090,https://<your-pc>.<your-tailnet>.ts.net:10000"
+   ```
+
+   (drop the last entry if you do not use Tailscale). `autostart.ps1` sets this list itself, working out the Tailscale
+   name at run time. Opening `index.html` straight from the disk (a `file://` page, whose origin is `"null"`) is no longer
+   allowed; add `"null"` to the list if you really want that.
+4. Open the app, go to **Settings**, pick **Local model (Ollama)**, set your language, **Save**.
 
 Nothing leaves your computer and there is no cost.
 
---- Local voice (optional, already set up on this PC) ---
-Whisper (listening) and Piper (speaking) run from voice-venv, which start.bat uses automatically.
-To rebuild it:
-  python -m venv voice-venv        (use your own Python 3 install; on Windows "py -m venv voice-venv" also works)
-  voice-venv\Scripts\python.exe -m pip install -r requirements-voice.txt
-Piper voices go in the voices folder (.onnx + .onnx.json), e.g. de_DE-thorsten-high, pt_PT-tugao-medium.
-Download more from https://huggingface.co/rhasspy/piper-voices (the filename starts with the language code,
-e.g. fr_FR-..., es_ES-..., it_IT-...). Whisper downloads itself on first use (about 1.6 GB).
-Settings > Voice switches back to the browser's built-in voice.
+## Local voice (optional, already set up on this PC)
 
---- Starts by itself, and the status dots ---
+Whisper (listening) and Piper (speaking) run from `voice-venv`, which `start.bat` uses automatically.
+To rebuild it (use your own Python 3 install; on Windows `py -m venv voice-venv` also works):
+
+```powershell
+python -m venv voice-venv
+voice-venv\Scripts\python.exe -m pip install -r requirements-voice.txt
+```
+
+- Piper voices go in the `voices` folder (`.onnx` + `.onnx.json`), e.g. `de_DE-thorsten-high`, `pt_PT-tugao-medium`.
+  Download more from https://huggingface.co/rhasspy/piper-voices (the filename starts with the language code,
+  e.g. `fr_FR-...`, `es_ES-...`, `it_IT-...`).
+- Whisper downloads itself on first use (about 1.6 GB).
+- **Settings > Voice** switches back to the browser's built-in voice.
+
+## Starts by itself, and the status dots
+
 Run once (PowerShell, in this folder) so Ollama and the server start hidden whenever you log in to Windows:
-  powershell -ExecutionPolicy Bypass -File install-autostart.ps1
-(Undo with  -Remove. Start them right now with:  Start-ScheduledTask "Lingo Tutor".)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install-autostart.ps1
+```
+
+Undo with `-Remove`. Start them right now with:
+
+```powershell
+Start-ScheduledTask "Lingo Tutor"
+```
+
 The three dots at the top show whether the PC server, Ollama (AI) and local voice are reachable; a bar
 explains what to do when one is down. Tap a dot to see all three messages.
 
---- People and languages ---
-- Who's learning: each person has their own chats, cards, progress and settings, saved on the PC in data.json.
+## People and languages
+
+- **Who's learning:** each person has their own chats, cards, progress and settings, saved on the PC in `data.json`.
   A device remembers who it is; tap the name at the top right to switch. No passwords, so this is not private.
-- Languages: German and Português (PT) are always at the top; + adds another. Each language keeps its own
+- **Languages:** German and Português (PT) are always at the top; **+** adds another. Each language keeps its own
   chat, cards, mistakes, study plan and streak.
-- Portuguese is always European (Portugal). The tutor's instructions say so (tu or the polite form, "estou a falar",
+- **Portuguese is always European (Portugal).** The tutor's instructions say so (tu or the polite form, "estou a falar",
   autocarro, comboio, casa de banho, pequeno-almoço ...), and if a Brazilian form still slips into a tutor message
   (estou falando, ônibus, trem, banheiro, café da manhã, você, and a few more), a small orange "PT-PT: ..." note under
   that message gives the Portugal form. A wrong form that the tutor is naming on purpose ("not ônibus") is ignored.
   The same check runs on your own chat messages and typed card answers (Cards, Listen, Today's new words): you get the
   orange note and a "pt-br form" mistake is logged, so it shows up in "What I keep getting wrong" and the tutor's weak spots.
-  The list is BR_WORDS / BR_GERUND in index.html if you want to add words. Browser voice also uses pt-PT now.
-- Listen cards: about one review in four of a vocabulary card (once it is past its first review) is a Listen card: it
+  The list is `BR_WORDS` / `BR_GERUND` in `index.html` if you want to add words. Browser voice also uses pt-PT now.
+- **Listen cards:** about one review in four of a vocabulary card (once it is past its first review) is a Listen card: it
   plays the word or phrase with the local voice at normal speed, the replay button plays it slowly, and you type what
   you hear. Capitals and punctuation are forgiven. If only an accent, umlaut or ß is off (schon for schön) the answer
   still counts, with a yellow "Almost: watch the accent" note, the characters underlined, and an "accent or umlaut"
-  mistake logged. Settings > "Strict accents" (off by default) makes that count as wrong instead. Same for the grammar drills. Pronunciation ("say") and "fix the sentence" cards never turn into Listen cards.
-- Today (the button at the top, next to the languages): about 10 minutes. 1) up to 10 due cards, most overdue first;
-  2) 5 new words from your current Beginner Path unit (see it, hear it, type it, then one quick check each);
-  3) a 3-minute role-play built around those words (counts toward the unit's role-play messages);
-  4) a summary. Finishing it counts as a practice day for that person and language, so it feeds the streak.
+  mistake logged. **Settings > "Strict accents"** (off by default) makes that count as wrong instead. Same for the grammar drills.
+  Pronunciation ("say") and "fix the sentence" cards never turn into Listen cards.
+- **Today** (the button at the top, next to the languages): about 10 minutes.
+  1. up to 10 due cards, most overdue first;
+  2. 5 new words from your current Beginner Path unit (see it, hear it, type it, then one quick check each);
+  3. a 3-minute role-play built around those words (counts toward the unit's role-play messages);
+  4. a summary.
+
+  Finishing it counts as a practice day for that person and language, so it feeds the streak.
   "Skip this part" and "Quit Today" are always there; the Today button turns to ✓ once you have finished one today.
   Progress is saved for each person and language (step, card queue, new words, time left in the role-play), so a reload or
   reopening the app the same day shows "Continue Today". It is cleared when you finish, quit, or at midnight.
-- Beginner Path (Progress tab): 10 units each for German and European Portuguese, about 15 words/phrases per
+- **Beginner Path** (Progress tab): 10 units each for German and European Portuguese, about 15 words/phrases per
   unit, added as cards, plus a role-play that sticks to the unit's words.
   The tutor is told to use only the unit's words, earlier units' words, small grammar words, numbers and names; if it must use one
   new word it puts the English in [brackets], once. A grey "Beyond this unit's words" note lists the words that slipped through,
-  not counting names, numbers, look-alike words (Hotel, Restaurant, informação ...) or words glossed in brackets (lists: FREE in index.html).
-  Each unit also has a short grammar note (3-5 lines) and 5 fill-in-the-blank drills, written by hand in path-data.js
-  (the GRAMMAR table at the bottom; no AI wrote them). The note opens before every role-play (and before Today's
+  not counting names, numbers, look-alike words (Hotel, Restaurant, informação ...) or words glossed in brackets (lists: `FREE` in `index.html`).
+
+  Each unit also has a short grammar note (3-5 lines) and 5 fill-in-the-blank drills, written by hand in `path-data.js`
+  (the `GRAMMAR` table at the bottom; no AI wrote them). The note opens before every role-play (and before Today's
   role-play); "📖 Grammar" on a unit opens it any time. German: sein/haben, articles, word order. Portuguese (Portugal):
   ser/estar, tu forms, o/a, estar a + infinitive. Drills ignore capitals and punctuation but not accents; your best
   score shows on the unit. They are practice only: they do not change whether a unit counts as complete.
 
---- Optional: Claude Haiku for two jobs ---
+## Optional: Claude Haiku for two jobs
+
 Everything runs on the local model, except "Make my study plan" and "Find the root causes" (Progress tab):
 if you paste an Anthropic API key in Settings, those two use Claude Haiku 5.5 (a fraction of a cent each).
 The buttons show the estimated cost, and the status line shows the real tokens and cost after each call.
-Settings > "Study plan and root causes" can switch this off. The key stays in this browser only, so a device
+**Settings > "Study plan and root causes"** can switch this off. The key stays in this browser only, so a device
 without the key uses the local model. If the Haiku call fails, the local model does it instead.
 
---- How the tutor teaches (learning-science principles) ---
-People remember what they PRODUCE (recall, explain, speak), not what they read. So:
+## How the tutor teaches (learning-science principles)
+
+People remember what they **produce** (recall, explain, speak), not what they read. So:
+
 - The tutor hints before it answers, keeps its turns short, and asks you to reuse corrected patterns later.
-- Translations are hidden until you tap them (Settings > Translations to change).
+- Translations are hidden until you tap them (**Settings > Translations** to change).
 - Flashcards make you type the answer (new words are recognised first, learned words are produced);
   pronunciation cards are spoken. Cards come back on a spaced schedule (1, 3, 7, 16, 35 days).
 - Every mistake the tutor corrects is logged (tag + wrong/right). Recurring patterns, forgotten words, your
   goal, your study plan and your recent accuracy are given to the tutor each conversation, so it adapts.
 - Chat modes (the menu above the chat): Interview me, Level check, Quiz my weak spots, Role-play (optional
   30 s timer), Teach it back. Progress tab: stats, goal, study plan, "Find the root causes", mistake cards.
-Your profile lives in data.json next to the server (git-ignored). Export in Settings backs it up.
-A small local model can misjudge grammar or invent rules: for anything important, double-check.
+
+Your profile lives in `data.json` next to the server (git-ignored). Export in Settings backs it up.
+
+> A small local model can misjudge grammar or invent rules: for anything important, double-check.

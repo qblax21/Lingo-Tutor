@@ -42,6 +42,7 @@ voice-venv\Scripts\python.exe -m pip install -r requirements-voice.txt
   e.g. `fr_FR-...`, `es_ES-...`, `it_IT-...`).
 - Whisper downloads itself on first use (about 1.6 GB).
 - **Settings > Voice** switches back to the browser's built-in voice.
+- **Settings > Voice speed** (slider, 0.6× to 1.2×, default 0.85×) sets how fast every speaker button and tutor reply is spoken, for both voices. It is saved per person. The 🐢 slow replays stay about 1.5× slower than whatever you choose.
 
 ## Starts by itself, and the status dots
 

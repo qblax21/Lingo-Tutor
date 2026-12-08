@@ -166,6 +166,8 @@
         <option value="tap">Hidden until I tap (you learn more by trying first)</option>
         <option value="show">Always show</option>
       </select>
+      <label>Voice speed: <span id="voiceSpeedVal"></span> (every speaker button and tutor reply; 🐢 replays stay slower still)</label>
+      <div class="row" style="align-items:center"><input id="voiceSpeed" type="range" min="0.6" max="1.2" step="0.05"><button id="voiceTest" type="button">▶ Try it</button></div>
       <label>Strict accents (Listen cards and grammar drills)</label>
       <select id="strictAccents">
         <option value="off">Off: a missing or wrong accent, umlaut or ß still counts as right, with a yellow note</option>
@@ -289,7 +291,7 @@ let pushTimer;
 // ---- what is saved ----
 // store = { v:1, lang, cfg:{shared settings}, langs:{ de:{ target, history, cards, profile, prefs:{level,scenario,mode} }, pt:{...} } }
 // Everything you learn (chat, cards, mistakes, plan, streak) lives under ONE language, so German and Portuguese never mix.
-const DEFAULTS = { hiWords:'on', strictAccents:'off', premium:'on', mode:'chat', reveal:'tap', timed:false, voiceEngine:'local', autoSend:true, pauseSecs:3, provider:'ollama', ollamaModel:'qwen2.5:14b', key:'', target:'', native:'English', level:'Beginner', scenario:'', model:'claude-haiku-5-5' };
+const DEFAULTS = { voiceSpeed:'0.85', hiWords:'on', strictAccents:'off', premium:'on', mode:'chat', reveal:'tap', timed:false, voiceEngine:'local', autoSend:true, pauseSecs:3, provider:'ollama', ollamaModel:'qwen2.5:14b', key:'', target:'', native:'English', level:'Beginner', scenario:'', model:'claude-haiku-5-5' };
 const LANG_DEFAULTS = { level:'Beginner', scenario:'', mode:'chat', pathUnit:'' };   // settings that belong to one language (plus its target name)
 const KNOWN = { de:'German', pt:'European Portuguese' };               // always offered in the quick switch
 const SHORT = { de:'German', pt:'Português (PT)' };
@@ -502,7 +504,10 @@ $('tab-settings').onclick = () => show('settings');
 
 // ---------- settings ----------
 const formKeys = () => Object.keys(cfg).filter(k => $(k) && $(k).tagName !== 'BUTTON' && k !== 'target');   // autoSend/pauseSecs live on the chat screen
-function fillSettings() { for (const k of formKeys()) $(k).value = cfg[k]; $('target').value = cfg.target; }
+function fillSettings() { for (const k of formKeys()) $(k).value = cfg[k]; $('target').value = cfg.target; $('voiceSpeedVal').textContent = vspeed().toFixed(2).replace(/0$/, '') + '×'; }
+$('voiceSpeed').oninput = () => { cfg.voiceSpeed = $('voiceSpeed').value; $('voiceSpeedVal').textContent = vspeed().toFixed(2).replace(/0$/, '') + '×'; };   // applies at once
+$('voiceSpeed').onchange = () => save();   // and is saved for this person
+$('voiceTest').onclick = () => { unlockAudio(); speak(lang === 'pt' ? 'Olá, como estás? Estou a aprender português.' : lang === 'de' ? 'Hallo, wie geht es dir? Ich lerne Deutsch.' : 'Hello, how are you?'); };
 $('save').onclick = () => {
   const form = Object.fromEntries(formKeys().map(k => [k, $(k).value.trim()])), want = $('target').value.trim();
   if (want && langId(want) !== lang) { if (!switchTo(langId(want), want)) return; }   // typing another language here switches to it
@@ -1055,10 +1060,11 @@ const player = new Audio();
 const SILENT = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
 const unlockAudio = () => { player.src = SILENT; player.play().catch(() => {}); };   // iOS only lets audio play after a tap
 
+const vspeed = () => Math.min(1.2, Math.max(0.6, parseFloat(cfg.voiceSpeed) || 0.85));   // Settings > Voice speed, saved per person
 function speak(text) { localMode() ? speakLocal(text) : speakBrowser(text); }
 async function speakLocal(text) {
   try {
-    const r = await fetch('/tts', { method:'POST', body:JSON.stringify({ text, lang:cfg.target }) });
+    const r = await fetch('/tts', { method:'POST', body:JSON.stringify({ text, lang:cfg.target, speed:vspeed() }) });
     if (!r.ok) throw new Error((await r.json()).error);
     player.src = URL.createObjectURL(await r.blob());
     player.onended = () => { if (talkMode) listen(); };
@@ -1127,9 +1133,9 @@ async function playPron(slow) {
   unlockAudio();
   const text = $('ptarget').value.trim();
   if (!text) return;
-  if (!localMode()) return speakBrowser(text);
+  if (!localMode()) return speakBrowser(text, slow ? 0.55 : 1);
   try {
-    const r = await fetch('/tts', { method:'POST', body:JSON.stringify({ text, lang:cfg.target, slow }) });
+    const r = await fetch('/tts', { method:'POST', body:JSON.stringify({ text, lang:cfg.target, slow, speed:vspeed() }) });
     if (!r.ok) throw new Error((await r.json()).error);
     player.onended = null;
     player.src = URL.createObjectURL(await r.blob());
@@ -1228,7 +1234,7 @@ function speakBrowser(text, rate = 1) {
   if (!('speechSynthesis' in window)) return;
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
-  u.lang = langCode(); u.rate = rate;
+  u.lang = langCode(); u.rate = rate * vspeed();
   const v = speechSynthesis.getVoices().find(v => v.lang.replace('_','-').startsWith(u.lang.slice(0,2)));
   if (v) u.voice = v;
   u.onend = () => { if (talkMode) listen(); };
@@ -1539,10 +1545,10 @@ function diffLines(l, res, say) {   // "You typed … / Correct …" with the wr
 const listenUrls = new Map();
 async function playListen(text, slow) {
   if (!localMode()) { speakBrowser(text, slow ? 0.55 : 1); return; }
-  const key = cfg.target + '|' + text + '|' + !!slow;
+  const key = cfg.target + '|' + text + '|' + !!slow + '|' + vspeed();
   let url = listenUrls.get(key);
   if (!url) {
-    const r = await fetch('/tts', { method:'POST', body:JSON.stringify({ text, lang:cfg.target, slow:!!slow }) });
+    const r = await fetch('/tts', { method:'POST', body:JSON.stringify({ text, lang:cfg.target, slow:!!slow, speed:vspeed() }) });
     if (!r.ok) throw new Error((await r.json()).error);
     url = URL.createObjectURL(await r.blob());
     if (listenUrls.size >= 40) { const old = listenUrls.keys().next().value; URL.revokeObjectURL(listenUrls.get(old)); listenUrls.delete(old); }

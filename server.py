@@ -150,7 +150,7 @@ def score_pronunciation(audio, lang, target):
     return {"words": out, "heard": " ".join(hw), "extra": extra, "score": score}
 
 
-def synthesize(text, lang, slow=False):
+def synthesize(text, lang, slow=False, speed=1.0):
     import io, wave
     from piper import PiperVoice, SynthesisConfig
     code = iso(lang)
@@ -158,13 +158,18 @@ def synthesize(text, lang, slow=False):
     models = sorted(VOICE_DIR.glob(f"{code}_*.onnx"), key=lambda p: not p.name.startswith(pref)) if code else []
     if not models:
         raise RuntimeError(f"no Piper voice installed for '{lang}' (put a .onnx voice in the voices folder)")
+    try:
+        speed = min(1.5, max(0.5, float(speed)))
+    except (TypeError, ValueError):
+        speed = 1.0
+    scale = (1.5 if slow else 1.0) / speed  # Piper: length_scale above 1 = slower; "slow" is a further 1.5x slower than the chosen speed
     with _lock:
         voice = _piper.get(models[0])
         if voice is None:
             voice = _piper[models[0]] = PiperVoice.load(str(models[0]))
         buf = io.BytesIO()
         with wave.open(buf, "wb") as w:
-            voice.synthesize_wav(text, w, syn_config=SynthesisConfig(length_scale=1.5) if slow else None)
+            voice.synthesize_wav(text, w, syn_config=SynthesisConfig(length_scale=scale) if abs(scale - 1.0) > 0.01 else None)
     return buf.getvalue()
 
 
@@ -269,7 +274,7 @@ class Handler(BaseHTTPRequestHandler):
         if path.path == "/tts":
             try:
                 req = json.loads(data)
-                return self._send(200, synthesize(req["text"], req.get("lang", ""), bool(req.get("slow"))), "audio/wav")
+                return self._send(200, synthesize(req["text"], req.get("lang", ""), bool(req.get("slow")), req.get("speed", 1.0)), "audio/wav")
             except Exception as e:
                 return self._send(503, json.dumps({"error": f"Text-to-speech unavailable: {e}"}).encode())
         if not self.path.startswith("/api/"):

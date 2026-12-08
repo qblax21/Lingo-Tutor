@@ -570,7 +570,7 @@ const MODES = {
     const t = tdy;
     if (!t) return MODES.chat();
     if (t.unit) return unitPrompt(t.unit, t.focus);
-    return `Mode: SHORT 3-MINUTE ROLE-PLAY. Pick one simple everyday situation, say who you are in your first message and stay in character. Keep every line very short and beginner level.${t.focus.length ? ` Work these words into your lines and questions from the first turn, and keep steering the learner to use them: ${t.focus.join(' | ')}.` : ''} After about 5 learner replies, wrap up warmly in ${cfg.native} and name the phrases they should review.`;
+    return `Mode: SHORT 3-MINUTE ROLE-PLAY. Pick one simple everyday situation, say who you are in your first message and stay in character. Keep every line very short and beginner level.${t.focus.length ? ` Work these words into your lines and questions from the first turn, and keep steering the learner to use them: ${t.focus.join(' | ')}.` : ''} After about 5 learner replies, wrap up warmly in ${cfg.native} and name the phrases they should review.${reuseLine(3, new Set(t.focus.flatMap(f => f.match(/\p{L}+/gu) || []).map(stem)))}`;
   },
   teachback: () => `Mode: LISTENER. Pick one grammar point or phrase from the learner's weak spots (or one suited to their level). Explain it in at most two sentences, then ask them to explain it back in their own words and use it in a sentence of their own. Grade strictly against what you taught and say exactly what they missed.`
 };
@@ -578,13 +578,14 @@ const MODES = {
 function unitPrompt(u, focus) {   // focus: today's new words (a short 3-minute practice) or nothing (the full unit role-play)
   const words = us => us.flatMap(x => x.items.map(i => i[0])).join(' | ');
   const all = PATH[lang], before = all.slice(0, all.indexOf(u));
+  const have = unitStems(u), more = bankLines(have, focus || []);
   const ending = focus
     ? `This is a SHORT practice of about 3 minutes, about 5 learner replies. TODAY'S FOCUS WORDS: ${focus.join(' | ')}. Work them into your lines and questions from your very first turn and keep steering the learner to use them. After about 5 learner replies, wrap up warmly in ${cfg.native} and name the phrases they should review.`
     : `After about 8 learner replies, wrap up warmly in ${cfg.native}, name the phrases they should review, and set "unit_done" to true.`;
-  return `Mode: BEGINNER PATH ROLE-PLAY, unit "${u.title}" (goal: ${u.goal}). You play ${u.role}. The learner is a complete beginner who has just studied the unit's words. Speak ONLY ${cfg.target}${lang === 'pt' ? ' (European Portuguese from Portugal, never Brazilian)' : ''}. VOCABULARY RULE: every word you write must be one of the UNIT WORDS, the EARLIER UNITS words, the SMALL WORDS, a number, or a person's name. No other word is allowed, not even a common one. Build each line from the UNIT WORDS first. Before you answer, check each word against the lists and rewrite the line if one is missing; if you cannot say it with the lists, say something simpler. Only if you really cannot avoid ONE new word, put its English right after it in square brackets, once, like this: ${lang === 'pt' ? 'quarto [room]' : 'Zimmer [room]'}; never more than one new word per reply, and never gloss the same word twice. One or two very short sentences per turn, then ONE simple question the learner can answer with these words. If they are stuck, give ONE hint made of unit words. If they use a word outside the lists, accept it but steer back. ${ending}
+  return `Mode: BEGINNER PATH ROLE-PLAY, unit "${u.title}" (goal: ${u.goal}). You play ${u.role}. The learner is a complete beginner who has just studied the unit's words. Speak ONLY ${cfg.target}${lang === 'pt' ? ' (European Portuguese from Portugal, never Brazilian)' : ''}. VOCABULARY RULE: every word you write must be one of the UNIT WORDS, the EARLIER UNITS words, the SMALL WORDS, a number, a person's name${more ? ", or a word on the learner's own lists below" : ''}. No other word is allowed, not even a common one. Build each line from the UNIT WORDS first. Before you answer, check each word against the lists and rewrite the line if one is missing; if you cannot say it with the lists, say something simpler. Only if you really cannot avoid ONE new word, put its English right after it in square brackets, once, like this: ${lang === 'pt' ? 'quarto [room]' : 'Zimmer [room]'}; never more than one new word per reply, and never gloss the same word twice. One or two very short sentences per turn, then ONE simple question the learner can answer with these words. If they are stuck, give ONE hint made of unit words. If they use a word outside the lists, accept it but steer back. ${ending}
 SMALL WORDS YOU MAY ALSO USE: ${FUNC[lang] || ''}
 UNIT WORDS: ${words([u])}
-EARLIER UNITS: ${words(before) || '(none)'}`;
+EARLIER UNITS: ${words(before) || '(none)'}${more}`;
 }
 
 const PT_RULES = `EUROPEAN PORTUGUESE FROM PORTUGAL ONLY, never Brazilian Portuguese. This applies to every word you write, including examples and corrections:
@@ -594,6 +595,9 @@ const PT_RULES = `EUROPEAN PORTUGUESE FROM PORTUGAL ONLY, never Brazilian Portug
 - Put pronouns after the verb with a hyphen where Portugal does: "Chamo-me", "Diga-me", "Pode ajudar-me?".
 `;
 function system() {
+  offered = [];
+  const modeText = MODES[cfg.mode] ? MODES[cfg.mode]() : MODES.chat();
+  const reuse = !MODES[cfg.mode] || ['chat', 'roleplay', 'quiz', 'teachback'].includes(cfg.mode) ? reuseLine() : '';   // exams and interviews get no extra words
   return `You are a ${cfg.target} tutor for a ${cfg.level} learner whose native language is ${cfg.native}. Be warm but honest: never praise a wrong answer, and if you are not sure about a rule or word, say so instead of guessing.
 HOW YOU TEACH (people learn by producing, not by reading):
 - Keep your turns short. Make the learner answer, write or speak; prefer questions to explanations.
@@ -602,7 +606,7 @@ HOW YOU TEACH (people learn by producing, not by reading):
 - Keep difficulty just above their level.
 WHAT YOU KNOW ABOUT THEM:
 ${profileContext()}
-${MODES[cfg.mode] ? MODES[cfg.mode]() : MODES.chat()}
+${modeText}${reuse}
 ${lang === 'pt' ? PT_RULES : ''}Always reply with ONLY a JSON object, no markdown fences, with these keys:
 - "reply": your next message, in ${cfg.target} at ${cfg.level} level (short; end with a question or task) — except where the mode says to use ${cfg.native}.
 - "translation": ${cfg.native} translation of your reply.
@@ -694,7 +698,7 @@ function wordInfo(raw, idx = cardIndex()) {
   let s = e?.s || 'new';
   if (c && !e?.me) s = c.box >= 2 ? 'known' : 'learning';
   const g = storyGloss(k);   // the story glossary comes last: the lists and your own edits are better
-  return { k, e, c, s, w:e?.w || (c && trimWord(c.front.split(/\s+/).pop())) || trimWord(raw), meaning:e?.m || c?.back || u?.back || g?.m || '', base:e?.b || (u && u.front !== trimWord(raw) ? u.front : '') || g?.b || '' };
+  return { k, e, c, s, w:e?.w || (c && trimWord(c.front.split(/\s+/).pop())) || trimWord(raw), meaning:e?.m || c?.back || u?.back || g?.m || chatGloss.get(k) || '', base:e?.b || (u && u.front !== trimWord(raw) ? u.front : '') || g?.b || '' };
 }
 const bankList = () => { const idx = cardIndex(), keys = new Set([...Object.keys(bank), ...idx.keys()]); return [...keys].map(k => wordInfo(k, idx)); };
 function touchWord(raw) {   // you met or tapped this word: it is in the bank from now on
@@ -863,6 +867,34 @@ function openChapter(i) {
   r.replaceChildren(bar, card);
 }
 
+// ---------- the word bank in conversations ----------
+// The tutor is asked to work the words you are LEARNING into its lines (chat, role-play, quiz, Today). In Beginner Path role-plays the
+// vocabulary rule also allows words you are learning or already know, and the "Beyond this unit's words" note no longer flags them.
+const chatGloss = new Map();   // meanings the tutor gave this session (the "+ word" chips), used when you tap that word
+let offered = [];              // the learning words the last prompt asked the tutor to use: { stem, text }
+function unitStems(u) {   // stems of what a unit role-play already allows: this unit and earlier ones, small words, numbers, look-alike words
+  const us = unitsHere() || [], fr = FREE[lang] || { numbers:'', cognates:'' };
+  return new Set([...us.slice(0, us.indexOf(u) + 1).flatMap(x => x.items.map(i => i[0])), FUNC[lang] || '', fr.numbers, fr.cognates].join(' ').match(/[\p{L}]+/gu).map(stem));
+}
+function reuseWords(n, skip = new Set()) {   // words with status Learning, the ones to work on first: missed cards, then recently tapped, then new cards
+  const now = Date.now();
+  const rows = bankList().filter(x => x.s === 'learning' && trimWord(x.w).length > 2 && !skip.has(stem(x.w)));
+  const score = x => (x.c?.miss || 0) * 3 + (x.e && now - x.e.t < 14 * 864e5 ? 2 : 0) + (x.c?.box === 0 ? 1 : 0);
+  rows.sort((a, b) => score(b) - score(a) || (a.e?.t || 0) - (b.e?.t || 0));
+  return rows.slice(0, n).map(x => ({ stem:stem(x.w), text:(x.c ? x.c.front : x.w) + (x.meaning ? ` (${x.meaning.slice(0, 40)})` : '') }));
+}
+const knownWords = (n, skip = new Set()) => bankList().filter(x => x.s === 'known' && trimWord(x.w).length > 2 && !skip.has(stem(x.w)))
+  .sort((a, b) => (b.e?.t || 0) - (a.e?.t || 0)).slice(0, n).map(x => x.c ? x.c.front : x.w);
+function reuseLine(n = 8, skip) {   // for the free modes (conversation, role-play, quiz, teach-back)
+  const list = offered = reuseWords(n, skip);
+  return list.length ? `\nWORDS TO REUSE (the learner is learning these right now: work 2 or 3 of them into your messages where they fit, in any grammatical form, and give the learner a reason to use them too; do not list them or translate them unasked): ${list.map(x => x.text).join(' | ')}` : '';
+}
+function bankLines(have, extraSkip = []) {   // for a Beginner Path role-play: allowed extra words, on top of the unit's own
+  const skip = new Set([...have, ...extraSkip.flatMap(f => f.match(/\p{L}+/gu) || []).map(stem)]), learn = offered = reuseWords(6, skip), known = knownWords(20, skip);
+  return (learn.length ? `\nWORDS THE LEARNER IS LEARNING (allowed; when one fits the situation use 1 or 2 of them, but never instead of the UNIT WORDS): ${learn.map(x => x.text).join(' | ')}` : '')
+    + (known.length ? `\nWORDS THE LEARNER ALREADY KNOWS (allowed): ${known.join(' | ')}` : '');
+}
+
 function addMsg(cls, text, extra) {
   const d = document.createElement('div');
   d.className = 'msg ' + cls;
@@ -886,7 +918,7 @@ function startTimer(secs = 30) {   // sparring: answer within the time, like a r
 // ---- European Portuguese only: flag Brazilian forms in the tutor's own text, with the Portugal form ----
 const wordRe = s => new RegExp(`(?<![\\p{L}])(?:${s})(?![\\p{L}])`, 'giu');
 const BR_WORDS = [['ônibus|onibus', 'autocarro'], ['trem|trens', 'comboio'], ['banheiros?', 'casa de banho'], ['café da manhã', 'pequeno-almoço'],
-  ['você', 'tu, or the polite form with no pronoun (Como está?)'], ['celular|celulares', 'telemóvel'], ['geladeiras?', 'frigorífico'], ['sucos?', 'sumo'], ['cardápios?', 'ementa']].map(([w, use]) => [wordRe(w), use]);
+  ['você', 'tu, or the polite form with no pronoun (Como está?)'], ['celular|celulares', 'telemóvel'], ['geladeiras?', 'frigorífico'], ['sucos?', 'sumo'], ['cardápios?', 'ementa'], ['garçom', 'empregado de mesa'], ['garçonetes?', 'empregada de mesa']].map(([w, use]) => [wordRe(w), use]);
 const ESTAR = 'estou|estás|está|estamos|estão|estava|estavas|estávamos|estavam|estar|esteja|estiver';
 const BR_GERUND = new RegExp(`(?<![\\p{L}])(${ESTAR})\\s+((?:me|te|se|nos|lhe|lhes)\\s+)?(\\p{L}+(?:ando|endo|indo)|indo|\\p{L}*pondo)(?![\\p{L}])`, 'giu');
 const NOT_GERUND = /^(quando|segundo|mundo|fundo|profundo|redondo|vagabundo|moribundo)$/i;
@@ -954,6 +986,7 @@ function renderAI(obj, fresh) {
     const w = document.createElement('div');
     w.className = 'words';
     for (const v of obj.vocab) {
+      const cw = cardWord({ front:String(v.word || '') }); if (cw && v.meaning) chatGloss.set(cw, String(v.meaning));   // tapping that word later needs no model lookup
       const s = document.createElement('span');
       s.textContent = `+ ${v.word} — ${v.meaning}`;
       s.title = 'Add to flashcards';
@@ -979,7 +1012,11 @@ function renderAI(obj, fresh) {
   }
   if (fresh && (cfg.mode === 'unit' || cfg.mode === 'today')) {   // role-play promised to stay inside the unit's words: say so when it did not
     const x = unitStray(obj.reply || '', cfg.mode === 'today' ? tdy?.unit : undefined, { before:tutorTexts() });
-    if (x.length) box.appendChild(el('div', 'note', `Beyond this unit's words: ${x.join(', ')}`));
+    if (x.length) box.appendChild(el('div', 'note', `Beyond this unit's words and your word bank: ${x.join(', ')}`));
+  }
+  if (fresh && offered.length && obj.reply) {   // which of the words you are learning the tutor actually used
+    const rs = new Set(obj.reply.match(/\p{L}+/gu)?.map(stem) || []), used = offered.filter(x => rs.has(x.stem));
+    if (used.length) box.appendChild(el('div', 'note', '🔁 Your learning words: ' + used.map(x => x.text.replace(/ \(.*$/, '')).join(', ')));
   }
   addMsg('ai', obj.reply, box);
   if (fresh && cfg.timed && obj.reply) startTimer();
@@ -1666,7 +1703,8 @@ function unitStray(text, u = currentUnit(), opts = {}) {   // words in a tutor l
   const us = unitsHere();
   if (!us || !u) return [];
   const fr = FREE[lang] || { numbers:'', names:'', cognates:'' };
-  const ok = new Set([...us.slice(0, us.indexOf(u) + 1).flatMap(x => x.items.map(i => i[0])), FUNC[lang] || '', fr.numbers, fr.cognates].join(' ').match(/[\p{L}]+/gu).map(stem));
+  const ok = unitStems(u);
+  if (opts.bank !== false) for (const x of bankList()) if (x.s !== 'new') ok.add(stem(x.w));   // words you are learning or know are fine too (opts.bank:false = the unit's words only)
   const names = new Set(fr.names.split(' ').map(stem));
   for (const m of text.matchAll(NAME_CUE)) for (const n of m[1].split(/\s+/)) names.add(stem(n));
   const glossed = glossedStems([...(opts.before || []), text]);

@@ -34,6 +34,15 @@
   .fix { color:var(--bad); }
   .words span { display:inline-block; margin:4px 6px 0 0; padding:2px 8px; border:1px dashed var(--line); border-radius:999px; cursor:pointer; font-size:14px; color:var(--ink); }
   .words span:hover { border-color:var(--accent); }
+  .wt .w { cursor:pointer; border-radius:3px; }
+  .wt .w:hover { background:rgba(120,120,255,.2); }
+  .wt .w.learning { border-bottom:2px solid var(--warn); }
+  #wordpop { position:fixed; left:0; right:0; bottom:0; z-index:60; max-width:560px; margin:0 auto; background:var(--card); border:1px solid var(--line); border-radius:14px 14px 0 0; padding:14px 16px 18px; box-shadow:0 -6px 24px rgba(0,0,0,.3); }
+  #wordpop .wpw { font-size:24px; font-weight:700; }
+  #wordpop .st { display:inline-block; margin:6px 6px 0 0; }
+  #wordpop .st.on { border-color:var(--accent); color:var(--accent); font-weight:600; }
+  .wbk span.s-learning { border-style:solid; border-color:var(--warn); }
+  .wbk span.s-known { opacity:.65; }
   .row { display:flex; gap:8px; }
   .hidden { display:none; }
   header { flex-wrap:wrap; }
@@ -149,6 +158,11 @@
         <option value="off">Off: a missing or wrong accent, umlaut or ß still counts as right, with a yellow note</option>
         <option value="on">On: it counts as wrong</option>
       </select>
+      <label>Words in tutor messages</label>
+      <select id="hiWords">
+        <option value="on">Underline the words I'm learning (tap any word for its meaning)</option>
+        <option value="off">No underline (tapping a word still works)</option>
+      </select>
       <label>Scenario (optional)</label>
       <input id="scenario" placeholder="e.g. ordering at a café, job interview, free chat">
       <label>Model</label>
@@ -201,6 +215,12 @@
   <section id="view-progress" class="hidden">
     <div class="stats" id="pgStats"></div>
     <div class="card">
+      <h3>📚 Word bank</h3>
+      <p id="pgWordNote" class="note"></p>
+      <p class="row" id="pgWordFilter" style="flex-wrap:wrap"></p>
+      <div id="pgWords" class="words wbk"></div>
+    </div>
+    <div class="card">
       <h3 id="pgPathHead">🧭 Beginner Path</h3>
       <p id="pgPathNote" class="note"></p>
       <div id="pgPath"></div>
@@ -250,7 +270,7 @@ let pushTimer;
 // ---- what is saved ----
 // store = { v:1, lang, cfg:{shared settings}, langs:{ de:{ target, history, cards, profile, prefs:{level,scenario,mode} }, pt:{...} } }
 // Everything you learn (chat, cards, mistakes, plan, streak) lives under ONE language, so German and Portuguese never mix.
-const DEFAULTS = { strictAccents:'off', premium:'on', mode:'chat', reveal:'tap', timed:false, voiceEngine:'local', autoSend:true, pauseSecs:3, provider:'ollama', ollamaModel:'qwen2.5:14b', key:'', target:'', native:'English', level:'Beginner', scenario:'', model:'claude-haiku-5-5' };
+const DEFAULTS = { hiWords:'on', strictAccents:'off', premium:'on', mode:'chat', reveal:'tap', timed:false, voiceEngine:'local', autoSend:true, pauseSecs:3, provider:'ollama', ollamaModel:'qwen2.5:14b', key:'', target:'', native:'English', level:'Beginner', scenario:'', model:'claude-haiku-5-5' };
 const LANG_DEFAULTS = { level:'Beginner', scenario:'', mode:'chat', pathUnit:'' };   // settings that belong to one language (plus its target name)
 const KNOWN = { de:'German', pt:'European Portuguese' };               // always offered in the quick switch
 const SHORT = { de:'German', pt:'Português (PT)' };
@@ -266,7 +286,7 @@ function langId(name) {   // "German", "Deutsch", "Europeu Portugues", "pt-PT" .
   return a ? a[1] : s.replace(/[^a-z]+/g, '-').replace(/^-|-$/g, '') || 'x';
 }
 const newProfile = () => ({ goal:'', plan:[], notes:'', mistakes:[], turns:[], days:[], path:{}, sessions:[] });   // path: Beginner Path progress per unit id
-const newLang = target => ({ target, history:[], cards:[], profile:newProfile(), prefs:{ ...LANG_DEFAULTS } });
+const newLang = target => ({ target, history:[], cards:[], words:{}, profile:newProfile(), prefs:{ ...LANG_DEFAULTS } });
 
 function migrate(d) {   // anything we ever saved -> current format
   if (d && (d.v >= 1 || d.langs)) return d;   // already per-language
@@ -288,7 +308,7 @@ function migrateDb(d) {
 }
 let db = { v:2, people:{} }, who = '', store = null, lang = '';
 let cfg = Object.assign({}, DEFAULTS, { key: localStorage.getItem('apikey') || load('cfg', {}).key || '' });
-let history = [], cards = [], profile = newProfile();   // the ACTIVE language's chat / cards / profile (the same objects live in store.langs[lang])
+let history = [], cards = [], bank = {}, profile = newProfile();   // the ACTIVE language's chat / cards / profile (the same objects live in store.langs[lang])
 let busy = false;
 let tdy = null;   // the Today session in progress (not saved: reloading the page ends it)
 
@@ -302,7 +322,7 @@ function enterPerson(id) {   // make a person the one using this device
 function enterLang(id) {   // make a language the active one
   const L = store.langs[id];
   lang = id;
-  history = L.history = L.history || []; cards = L.cards = L.cards || [];
+  history = L.history = L.history || []; cards = L.cards = L.cards || []; bank = L.words = L.words || {};
   profile = L.profile = Object.assign(newProfile(), L.profile);
   Object.assign(cfg, LANG_DEFAULTS, L.prefs, { target:L.target });
   if (tdy && (tdy.lang !== id || tdy.who !== who)) { clearInterval(todayTimer); tdy = null; }   // a Today session belongs to one person and language
@@ -313,7 +333,7 @@ function flush() {   // copy what is on screen back into the store
   if (!store || !lang) return;
   const { key, target, level, scenario, mode, pathUnit, ...shared } = cfg;
   store.lang = lang; store.cfg = shared;
-  Object.assign(store.langs[lang] ||= newLang(target), { target, history, cards, profile, prefs:{ level, scenario, mode, pathUnit } });
+  Object.assign(store.langs[lang] ||= newLang(target), { target, history, cards, words:bank, profile, prefs:{ level, scenario, mode, pathUnit } });
 }
 function save() {   // (callers pass a name and value out of habit; everything is saved together)
   if (!store) return;
@@ -625,10 +645,132 @@ async function callPremium(sys, messages, maxTokens = 1500) {   // Haiku if allo
 }
 const usageNote = () => (lastCall ? ` Used ${lastCall.name}: ${lastCall.inTok} in / ${lastCall.outTok} out tokens, cost ${money(lastCall.cost)}.` : ' Used the local model (free).') + fallbackNote;
 
+// ---------- word bank: every word you tap or save has a status (new, learning, known), shared by the whole app ----------
+// bank (saved per person and language as "words"): key -> { w:the word, m:meaning, b:base form, s:new|learning|known, n:taps, t:last tap, g:'ai' if the meaning is a model guess, me:set when YOU chose the status }
+// A word that is also a vocabulary card takes its status from that card (box 2 or higher = known, like the Beginner Path), unless you chose one yourself.
+const trimWord = w => w.normalize('NFC').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+const wkey = w => trimWord(w).toLowerCase();
+const ARTICLES = new Set('der die das den dem des ein eine einen einem einer o a os as um uma uns umas'.split(' '));
+function cardWord(c) {   // the one word a vocabulary card teaches ("der Kaffee" -> kaffee); '' for a phrase or another kind of card
+  if ((c.type || 'vocab') !== 'vocab') return '';
+  const t = String(c.front || '').trim().split(/\s+/);
+  if (t.length === 2 && ARTICLES.has(t[0].toLowerCase())) t.shift();
+  return t.length === 1 ? wkey(t[0]) : '';
+}
+const cardIndex = () => { const m = new Map(); for (const c of cards) { const k = cardWord(c); if (k && !m.has(k)) m.set(k, c); } return m; };
+let unitIdx = { lang:'', map:null };
+function unitWord(k) {   // a word's meaning from the Beginner Path lists (single-word items only)
+  if (unitIdx.lang !== lang) {
+    const m = new Map();
+    for (const u of unitsHere() || []) for (const [f, b] of u.items) { const w = cardWord({ front:f }); if (w && !m.has(w)) m.set(w, { front:f, back:b }); }
+    unitIdx = { lang, map:m };
+  }
+  return unitIdx.map.get(k);
+}
+function wordInfo(raw, idx = cardIndex()) {
+  const k = wkey(raw), e = bank[k], c = idx.get(k), u = unitWord(k);
+  let s = e?.s || 'new';
+  if (c && !e?.me) s = c.box >= 2 ? 'known' : 'learning';
+  return { k, e, c, s, w:e?.w || (c && trimWord(c.front.split(/\s+/).pop())) || trimWord(raw), meaning:e?.m || c?.back || u?.back || '', base:e?.b || (u && u.front !== trimWord(raw) ? u.front : '') };
+}
+const bankList = () => { const idx = cardIndex(), keys = new Set([...Object.keys(bank), ...idx.keys()]); return [...keys].map(k => wordInfo(k, idx)); };
+function touchWord(raw) {   // you met or tapped this word: it is in the bank from now on
+  const k = wkey(raw); if (!k) return null;
+  const e = bank[k] ||= { w:trimWord(raw), s:'new', n:0, t:0 };
+  e.n++; e.t = Date.now(); save();
+  return e;
+}
+function setStatus(k, s) { const e = bank[k]; if (!e) return; e.s = s; e.me = Date.now(); save(); }
+function noteSaved(word, meaning) {   // a word the tutor offered and you saved as a card
+  const e = touchWord(word); if (!e) return;
+  if (meaning && !e.m) e.m = meaning;
+  e.s = 'learning'; save();
+}
+function wordify(text) {   // the tutor's line, with each word tappable (and the ones you are learning underlined)
+  const wrap = document.createElement('span'); wrap.className = 'wt';
+  const idx = cardIndex(); let last = 0;
+  for (const m of String(text).matchAll(/\p{L}+(?:['’]\p{L}+)?/gu)) {
+    if (m.index > last) wrap.append(text.slice(last, m.index));
+    const s = el('span', 'w', m[0]); s.dataset.k = wkey(m[0]);
+    if (cfg.hiWords !== 'off' && wordInfo(m[0], idx).s === 'learning') s.classList.add('learning');
+    s.onclick = () => openWord(m[0], text);
+    wrap.append(s); last = m.index + m[0].length;
+  }
+  if (last < text.length) wrap.append(text.slice(last));
+  return wrap;
+}
+function refreshWords() {   // after a status changes: re-underline every copy of the word on screen
+  const idx = cardIndex();
+  for (const s of document.querySelectorAll('.wt .w')) s.classList.toggle('learning', cfg.hiWords !== 'off' && wordInfo(s.dataset.k, idx).s === 'learning');
+}
+async function lookupWord(word, sentence) {   // meaning and base form from the model: a guess, so it is labelled
+  const sys = `You are a ${cfg.target} dictionary for a ${cfg.native}-speaking beginner${lang === 'pt' ? ' (European Portuguese from Portugal)' : ''}. Return ONLY JSON: {"meaning":"a dictionary gloss of THIS ONE WORD only, never of the sentence, at most 3 words, e.g. ${lang === 'pt' ? 'estás -> you are; do -> of the; pão -> bread' : 'gehst -> you go; dem -> the (to the); Brot -> bread'}","base":"its dictionary form: the infinitive for a verb, the singular with its article for a noun, otherwise the word itself"}.`;
+  const out = await callLLM(sys, [{ role:'user', content:`Word: ${word}\nSentence: ${sentence}` }]);
+  const o = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1));
+  return { meaning:String(o.meaning || '').slice(0, 80), base:String(o.base || '').slice(0, 60) };
+}
+const closeWord = () => { $('wordpop')?.remove(); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeWord(); });
+function openWord(raw, sentence = '') {
+  closeWord();
+  const k = wkey(raw), e = touchWord(raw); if (!e) return;
+  const pop = el('div'); pop.id = 'wordpop';
+  const head = el('div', 'row'); head.style.alignItems = 'center';
+  const big = el('span', 'wpw', e.w); tint(big);
+  const hear = el('button', '', '🔊'); hear.title = 'Hear it'; hear.onclick = () => { unlockAudio(); speak(e.w); };
+  const x = el('button', '', '✕'); x.title = 'Close'; x.style.marginLeft = 'auto'; x.onclick = closeWord;
+  head.append(big, hear, x);
+  const base = el('div', 'note'), tag = el('div', 'note'), meaning = el('input'), btns = el('div'), card = el('button', '');
+  meaning.placeholder = 'Meaning (type your own if you like)'; meaning.style.marginTop = '8px';
+  meaning.onchange = () => { e.m = meaning.value.trim(); delete e.g; tag.textContent = ''; save(); };
+  const paint = () => {
+    const i = wordInfo(k);
+    base.textContent = i.base && wkey(i.base) !== k ? `Base form: ${i.base}` : '';
+    for (const b of btns.children) if (b.dataset.s) b.classList.toggle('on', b.dataset.s === i.s);
+    card.textContent = i.c ? `✓ Flashcard (box ${i.c.box})` : '＋ Make a flashcard'; card.disabled = !!i.c;
+    refreshWords();
+  };
+  for (const [s, label] of [['new', 'New'], ['learning', 'Learning'], ['known', 'Known']]) {
+    const b = el('button', 'st', label); b.dataset.s = s; b.onclick = () => { setStatus(k, s); paint(); };
+    btns.append(b);
+  }
+  card.className = 'st';
+  card.onclick = () => {
+    const i = wordInfo(k), front = i.base && cardWord({ front:i.base }) === k ? i.base : e.w;
+    addCard(front, meaning.value.trim() || i.meaning || '?'); e.s = 'learning'; delete e.me; save(); paint();
+  };
+  btns.append(card);
+  pop.append(head, base, meaning, tag, btns);
+  document.body.append(pop);
+  const i = wordInfo(k);
+  meaning.value = i.meaning;
+  if (e.g === 'ai' && e.m) tag.textContent = 'AI guess: check it, and type your own if it is wrong.';
+  paint();
+  if (!i.meaning && llmReady()) {   // nothing in the lists: ask the model once, and keep the answer
+    tag.textContent = 'Looking it up… (the local model can take a few seconds)';
+    lookupWord(e.w, sentence).then(r => {
+      if (r.meaning && !e.m) { e.m = r.meaning; e.g = 'ai'; }
+      if (r.base && !e.b) e.b = r.base;
+      save();
+      if ($('wordpop') === pop) { meaning.value = e.m || ''; tag.textContent = e.g === 'ai' ? 'AI guess: check it, and type your own if it is wrong.' : ''; paint(); }
+    }).catch(() => { if ($('wordpop') === pop) tag.textContent = 'Could not look it up. Type the meaning yourself.'; });
+  }
+}
+let bankFilter = 'all';
+function renderBank() {
+  const all = bankList(), n = s => all.filter(x => x.s === s).length;
+  $('pgWordNote').textContent = all.length ? `${all.length} words: ${n('new')} new · ${n('learning')} learning · ${n('known')} known. Tap a word in a tutor message to add it here; words on your flashcards are in it automatically.` : 'No words yet. Tap any word in a tutor message to see its meaning and add it here; words on your flashcards are in it automatically.';
+  $('pgWordFilter').replaceChildren(...[['all', 'All'], ['new', 'New'], ['learning', 'Learning'], ['known', 'Known']].map(([f, label]) => {
+    const b = el('button', f === bankFilter ? 'active' : '', label); b.onclick = () => { bankFilter = f; renderBank(); }; return b;
+  }));
+  const shown = all.filter(x => bankFilter === 'all' || x.s === bankFilter).sort((a, b) => (b.e?.t || 0) - (a.e?.t || 0) || a.w.localeCompare(b.w)).slice(0, 120);
+  $('pgWords').replaceChildren(...shown.map(x => { const s = el('span', 's-' + x.s, x.meaning ? `${x.w} — ${x.meaning}` : x.w); s.onclick = () => openWord(x.w); return s; }));
+}
+
 function addMsg(cls, text, extra) {
   const d = document.createElement('div');
   d.className = 'msg ' + cls;
-  d.textContent = text;
+  if (cls === 'ai') d.append(wordify(text)); else d.textContent = text;   // tutor lines: every word can be tapped
   if (extra) d.appendChild(extra);
   $('log').appendChild(d);
   d.scrollIntoView({ block:'end', behavior:'smooth' });
@@ -719,7 +861,7 @@ function renderAI(obj, fresh) {
       const s = document.createElement('span');
       s.textContent = `+ ${v.word} — ${v.meaning}`;
       s.title = 'Add to flashcards';
-      s.onclick = () => { addCard(v.word, v.meaning); s.remove(); };
+      s.onclick = () => { addCard(v.word, v.meaning); noteSaved(v.word, v.meaning); s.remove(); };
       w.appendChild(s);
     }
     box.appendChild(w);
@@ -1297,6 +1439,7 @@ function grade(ok) {
   unlockAudio();
   current.box = ok ? Math.min(current.box + 1, DAYS.length - 1) : 0;
   if (!ok) current.miss = (current.miss || 0) + 1;
+  { const k = cardWord(current); if (k && bank[k]) delete bank[k].me; }   // a review hands the word's status back to its card
   current.due = Date.now() + (ok ? DAYS[current.box] * 864e5 : 60e3);
   if (!profile.days.includes(today())) profile.days.push(today());
   save('cards', cards); save('profile', profile); updateDue();
@@ -1314,6 +1457,7 @@ function renderProgress() {
     [profile.turns.length, 'messages graded'],
     [a1 == null ? '–' : Math.round(a1 * 100) + '%' + trend, 'recent accuracy'],
     [`${known}/${cards.length}`, 'cards well known'],
+    [`${bankList().filter(x => x.s === 'known').length}/${bankList().length}`, 'words known'],
     [cfg.level, 'level']
   ].map(([b, s]) => { const d = el('div', 'stat'); d.append(el('b', '', b), el('span', '', s)); return d; }));
 
@@ -1334,7 +1478,7 @@ function renderProgress() {
     return r;
   }) : [el('p', 'note', 'Nothing logged yet. As you chat, the tutor records each mistake and groups them into patterns here.')]));
   $('pgNotes').value = profile.notes;
-  renderPath(); renderPremiumLabels();
+  renderPath(); renderPremiumLabels(); renderBank();
 }
 $('pgGoal').onchange = () => { profile.goal = $('pgGoal').value.trim(); save('profile', profile); };
 $('pgNotes').onchange = () => { profile.notes = $('pgNotes').value.trim(); save('profile', profile); };

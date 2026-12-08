@@ -79,6 +79,7 @@ explains what to do when one is down. Tap a dot to see all three messages.
   still counts, with a yellow "Almost: watch the accent" note, the characters underlined, and an "accent or umlaut"
   mistake logged. **Settings > "Strict accents"** (off by default) makes that count as wrong instead. Same for the grammar drills.
   Pronunciation ("say") and "fix the sentence" cards never turn into Listen cards.
+- **Word bank:** tap any word in a tutor message to see its meaning, hear it, mark it New / Learning / Known, or make it a flashcard. Words you are learning are underlined in tutor messages (Settings > "Words in tutor messages" turns that off). Meanings come from the Beginner Path lists and your cards first; otherwise the local model gives a one-time guess, labelled "AI guess", which you can overwrite. A word that is a flashcard takes its status from the card (box 2 or higher = known) unless you set it yourself; a review hands it back to the card. Progress > Word bank lists every word with a filter. Each person and language has its own bank (saved as `words` in `data.json`). Words are matched as written: *möchte* and *möchten* are separate entries.
 - **Today** (the button at the top, next to the languages): about 10 minutes.
   1. up to 10 due cards, most overdue first;
   2. 5 new words from your current Beginner Path unit (see it, hear it, type it, then one quick check each);

@@ -806,6 +806,7 @@ function storyGloss(k) {   // meaning (and dictionary form) of a word in the sto
 }
 let stOpen = null, stFor = '';   // the chapter being read (index), and whose list this is
 const stCmp = { en:false, x:false };   // show the English / the other language under every sentence
+let stTapped = new Set();   // the words tapped while reading the open chapter
 function renderStories() {
   const list = $('stList'), read = $('stRead');
   if (stFor !== who + '/' + lang) { stFor = who + '/' + lang; stOpen = null; stCmp.en = cfg.reveal === 'show'; stCmp.x = false; }
@@ -832,6 +833,7 @@ function renderStories() {
 function openChapter(i) {
   const c = STORIES.chapters[i], oth = OTHER[lang], T = SI[lang], X = SI[oth.code], r = $('stRead');
   $('stList').classList.add('hidden'); r.classList.remove('hidden');
+  stTapped = new Set(); r.onclick = e => { const w = e.target.closest?.('.w'); if (w) stTapped.add(w.dataset.k); };
   r.classList.toggle('show-en', stCmp.en); r.classList.toggle('show-x', stCmp.x);
   const bar = el('div', 'row'); bar.style.flexWrap = 'wrap';
   const back = el('button', '', '← Chapters'); back.onclick = () => { closeWord(); stOpen = null; renderStories(); };
@@ -861,6 +863,14 @@ function openChapter(i) {
     fin.disabled = true; fin.textContent = '✓ Finished';
     const next = STORIES.chapters[i + 1];
     msg.textContent = `Well done. That counts as today's practice: your streak is ${streak()} ${streak() === 1 ? 'day' : 'days'}. The words you tapped are in Progress > Word bank.`;
+    const fresh = [...stTapped].map(k => wordInfo(k)).filter(i => i.s === 'new' && !i.e?.me && bank[i.k]);   // looked up, but not marked either way
+    if (fresh.length) {
+      const box = el('div', 'words'), go = el('button', '', `Mark these ${fresh.length} ${fresh.length === 1 ? 'word' : 'words'} as Learning`);
+      for (const i of fresh) { const s = el('span', '', i.meaning ? `${i.w} — ${i.meaning}` : i.w); s.onclick = () => openWord(i.w); box.append(s); }
+      go.style.marginTop = '8px';
+      go.onclick = () => { for (const i of fresh) setStatus(i.k, 'learning'); refreshWords(); go.disabled = true; go.textContent = '✓ Marked as Learning: the tutor will work them into conversations'; };
+      msg.after(box, go);
+    }
     if (next) { const nb = el('button', 'primary', 'Next chapter →'); nb.style.marginRight = '8px'; nb.onclick = () => { stOpen = i + 1; renderStories(); window.scrollTo(0, 0); }; msg.after(nb); }
   };
   card.append(fin, msg);
@@ -876,10 +886,10 @@ function unitStems(u) {   // stems of what a unit role-play already allows: this
   const us = unitsHere() || [], fr = FREE[lang] || { numbers:'', cognates:'' };
   return new Set([...us.slice(0, us.indexOf(u) + 1).flatMap(x => x.items.map(i => i[0])), FUNC[lang] || '', fr.numbers, fr.cognates].join(' ').match(/[\p{L}]+/gu).map(stem));
 }
-function reuseWords(n, skip = new Set()) {   // words with status Learning, the ones to work on first: missed cards, then recently tapped, then new cards
-  const now = Date.now();
-  const rows = bankList().filter(x => x.s === 'learning' && trimWord(x.w).length > 2 && !skip.has(stem(x.w)));
-  const score = x => (x.c?.miss || 0) * 3 + (x.e && now - x.e.t < 14 * 864e5 ? 2 : 0) + (x.c?.box === 0 ? 1 : 0);
+function reuseWords(n, skip = new Set()) {   // words to work on: status Learning, plus words you looked up in the last 14 days and did not mark either way. Recently tapped (and marked) first, then missed cards, then the other learning words
+  const now = Date.now(), recent = x => x.e && now - x.e.t < 14 * 864e5;
+  const rows = bankList().filter(x => (x.s === 'learning' || (x.s === 'new' && !x.e?.me && recent(x) && x.meaning)) && trimWord(x.w).length > 2 && !skip.has(stem(x.w)));
+  const score = x => (x.s === 'learning' ? 6 : 0) + (x.c?.miss || 0) * 3 + (recent(x) ? 8 : 0) + (x.c?.box === 0 ? 1 : 0);
   rows.sort((a, b) => score(b) - score(a) || (a.e?.t || 0) - (b.e?.t || 0));
   return rows.slice(0, n).map(x => ({ stem:stem(x.w), text:(x.c ? x.c.front : x.w) + (x.meaning ? ` (${x.meaning.slice(0, 40)})` : '') }));
 }
@@ -1704,7 +1714,10 @@ function unitStray(text, u = currentUnit(), opts = {}) {   // words in a tutor l
   if (!us || !u) return [];
   const fr = FREE[lang] || { numbers:'', names:'', cognates:'' };
   const ok = unitStems(u);
-  if (opts.bank !== false) for (const x of bankList()) if (x.s !== 'new') ok.add(stem(x.w));   // words you are learning or know are fine too (opts.bank:false = the unit's words only)
+  if (opts.bank !== false) {   // words you are learning or know are fine too, and so are the ones the prompt offered (opts.bank:false = the unit's words only)
+    for (const x of bankList()) if (x.s !== 'new') ok.add(stem(x.w));
+    for (const o of offered) ok.add(o.stem);
+  }
   const names = new Set(fr.names.split(' ').map(stem));
   for (const m of text.matchAll(NAME_CUE)) for (const n of m[1].split(/\s+/)) names.add(stem(n));
   const glossed = glossedStems([...(opts.before || []), text]);

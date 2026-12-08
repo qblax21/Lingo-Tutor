@@ -49,6 +49,7 @@ STATIC = {
     "icon-512.png": "image/png",
     "manifest.webmanifest": "application/manifest+json",
     "path-data.js": "text/javascript; charset=utf-8",
+    "stories-data.js": "text/javascript; charset=utf-8",
 }
 
 

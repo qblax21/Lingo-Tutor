@@ -43,6 +43,18 @@
   #wordpop .st.on { border-color:var(--accent); color:var(--accent); font-weight:600; }
   .wbk span.s-learning { border-style:solid; border-color:var(--warn); }
   .wbk span.s-known { opacity:.65; }
+  .stc { cursor:pointer; display:flex; gap:12px; align-items:center; }
+  .stc:hover { border-color:var(--accent); }
+  .stc .ic { font-size:30px; }
+  .sen { display:flex; gap:8px; align-items:flex-start; padding:10px 0; border-bottom:1px solid var(--line); }
+  .sen:last-of-type { border-bottom:0; }
+  .sen .txt { font-size:19px; line-height:1.6; }
+  .sen .tr { display:none; font-size:14px; color:var(--mute); margin-top:2px; }
+  .sen .tr b { font-size:11px; margin-right:6px; letter-spacing:.04em; }
+  .sen > button { padding:2px 8px; font-size:14px; flex:none; }
+  .sen > div { flex:1; }
+  #stRead.show-en .tr-en, #stRead.show-x .tr-x, .sen.open .tr { display:block; }
+  body:has(#wordpop) #stRead { padding-bottom:300px; }
   .row { display:flex; gap:8px; }
   .hidden { display:none; }
   header { flex-wrap:wrap; }
@@ -115,6 +127,7 @@
   <button id="tab-chat" class="active">Chat</button>
   <button id="tab-cards">Cards <span id="due"></span></button>
   <button id="tab-pron">Pronounce</button>
+  <button id="tab-stories">Stories</button>
   <button id="tab-progress">Progress</button>
   <button id="tab-settings">Settings</button>
   <div id="langbar" class="langbar"></div>
@@ -240,6 +253,11 @@
     </div>
   </section>
 
+  <section id="view-stories" class="hidden">
+    <div id="stList"></div>
+    <div id="stRead" class="hidden"></div>
+  </section>
+
   <section id="view-pron" class="hidden">
     <div class="card">
       <label>Sentence to practice (tap 🎯 Practice under a tutor message, or type your own)</label>
@@ -261,6 +279,7 @@
 </main>
 
 <script src="path-data.js"></script>
+<script src="stories-data.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
@@ -465,17 +484,20 @@ $('removePerson').onclick = async () => {
 
 // ---------- tabs ----------
 function show(tab) {
-  for (const t of ['chat','cards','pron','progress','settings']) {
+  for (const t of ['chat','cards','pron','stories','progress','settings']) {
     $('view-'+t).classList.toggle('hidden', t !== tab);
     $('tab-'+t).classList.toggle('active', t === tab);
   }
+  closeWord();
   if (tab === 'cards') nextCard();
+  if (tab === 'stories') renderStories();
   if (tab === 'progress') renderProgress();
 }
 $('tab-progress').onclick = () => show('progress');
 $('tab-chat').onclick = () => show('chat');
 $('tab-cards').onclick = () => show('cards');
 $('tab-pron').onclick = () => show('pron');
+$('tab-stories').onclick = () => show('stories');
 $('tab-settings').onclick = () => show('settings');
 
 // ---------- settings ----------
@@ -671,7 +693,8 @@ function wordInfo(raw, idx = cardIndex()) {
   const k = wkey(raw), e = bank[k], c = idx.get(k), u = unitWord(k);
   let s = e?.s || 'new';
   if (c && !e?.me) s = c.box >= 2 ? 'known' : 'learning';
-  return { k, e, c, s, w:e?.w || (c && trimWord(c.front.split(/\s+/).pop())) || trimWord(raw), meaning:e?.m || c?.back || u?.back || '', base:e?.b || (u && u.front !== trimWord(raw) ? u.front : '') };
+  const g = storyGloss(k);   // the story glossary comes last: the lists and your own edits are better
+  return { k, e, c, s, w:e?.w || (c && trimWord(c.front.split(/\s+/).pop())) || trimWord(raw), meaning:e?.m || c?.back || u?.back || g?.m || '', base:e?.b || (u && u.front !== trimWord(raw) ? u.front : '') || g?.b || '' };
 }
 const bankList = () => { const idx = cardIndex(), keys = new Set([...Object.keys(bank), ...idx.keys()]); return [...keys].map(k => wordInfo(k, idx)); };
 function touchWord(raw) {   // you met or tapped this word: it is in the bank from now on
@@ -689,7 +712,7 @@ function noteSaved(word, meaning) {   // a word the tutor offered and you saved 
 function wordify(text) {   // the tutor's line, with each word tappable (and the ones you are learning underlined)
   const wrap = document.createElement('span'); wrap.className = 'wt';
   const idx = cardIndex(); let last = 0;
-  for (const m of String(text).matchAll(/\p{L}+(?:['’]\p{L}+)?/gu)) {
+  for (const m of String(text).matchAll(/\p{L}+(?:['’-]\p{L}+)*/gu)) {   // a hyphen keeps one word together: chamo-me, U-Bahn
     if (m.index > last) wrap.append(text.slice(last, m.index));
     const s = el('span', 'w', m[0]); s.dataset.k = wkey(m[0]);
     if (cfg.hiWords !== 'off' && wordInfo(m[0], idx).s === 'learning') s.classList.add('learning');
@@ -765,6 +788,79 @@ function renderBank() {
   }));
   const shown = all.filter(x => bankFilter === 'all' || x.s === bankFilter).sort((a, b) => (b.e?.t || 0) - (a.e?.t || 0) || a.w.localeCompare(b.w)).slice(0, 120);
   $('pgWords').replaceChildren(...shown.map(x => { const s = el('span', 's-' + x.s, x.meaning ? `${x.w} — ${x.meaning}` : x.w); s.onclick = () => openWord(x.w); return s; }));
+}
+
+// ---------- stories: one short story, told in German and European Portuguese; tap any word ----------
+// stories-data.js: hand-written, sentence by sentence [English, German, Portuguese]. profile.stories (per person and language):
+// chapter id -> { n:times finished, done:the date of the last finish }. Finishing a chapter counts as a practice day (profile.days).
+const SI = { en:0, de:1, pt:2 };
+const OTHER = { de:{ code:'pt', name:'Português (PT)' }, pt:{ code:'de', name:'Deutsch' } };
+const storyOK = () => typeof STORIES !== 'undefined' && !!STORIES.gloss[lang];
+function storyGloss(k) {   // meaning (and dictionary form) of a word in the stories, from the hand-written glossary
+  const g = typeof STORIES !== 'undefined' && STORIES.gloss[lang]?.[k]; if (!g) return null;
+  const [m, b] = g.split('|'); return { m, b:b || '' };
+}
+let stOpen = null, stFor = '';   // the chapter being read (index), and whose list this is
+const stCmp = { en:false, x:false };   // show the English / the other language under every sentence
+function renderStories() {
+  const list = $('stList'), read = $('stRead');
+  if (stFor !== who + '/' + lang) { stFor = who + '/' + lang; stOpen = null; stCmp.en = cfg.reveal === 'show'; stCmp.x = false; }
+  if (!storyOK()) {
+    list.classList.remove('hidden'); read.classList.add('hidden');
+    list.replaceChildren(el('div', 'card', 'Stories are written for German and Português (PT) so far. Pick one of them at the top.'));
+    return;
+  }
+  if (stOpen != null && STORIES.chapters[stOpen]) return openChapter(stOpen);
+  stOpen = null; read.classList.add('hidden'); list.classList.remove('hidden');
+  const done = STORIES.chapters.filter(c => profile.stories?.[c.id]?.n).length;
+  const head = el('div', 'card');
+  head.append(el('h3', '', '📖 Parallel stories'),
+    el('p', 'note', `One short story, told sentence by sentence in German and Português (PT). Read it in the language you are learning, tap any word for its meaning, and peek at English or at the other language. Words you tap go into your word bank. Finishing a chapter counts as a practice day. ${done} of ${STORIES.chapters.length} chapters read.`));
+  list.replaceChildren(head, ...STORIES.chapters.map((c, i) => {
+    const d = el('div', 'card stc'), p = profile.stories?.[c.id];
+    const t = el('div'); t.append(el('div', '', c.title[lang]), el('div', 'note', `${c.title.en} · ${c.s.length} sentences · ${c.units}${p?.n ? ` · ✓ read ${p.done}` : ''}`));
+    t.firstChild.style.fontWeight = '600';
+    d.append(el('span', 'ic', c.icon), t);
+    d.onclick = () => { stOpen = i; renderStories(); window.scrollTo(0, 0); };
+    return d;
+  }));
+}
+function openChapter(i) {
+  const c = STORIES.chapters[i], oth = OTHER[lang], T = SI[lang], X = SI[oth.code], r = $('stRead');
+  $('stList').classList.add('hidden'); r.classList.remove('hidden');
+  r.classList.toggle('show-en', stCmp.en); r.classList.toggle('show-x', stCmp.x);
+  const bar = el('div', 'row'); bar.style.flexWrap = 'wrap';
+  const back = el('button', '', '← Chapters'); back.onclick = () => { closeWord(); stOpen = null; renderStories(); };
+  const bEn = el('button', stCmp.en ? 'active' : '', '🌐 English'), bX = el('button', stCmp.x ? 'active' : '', '🌐 ' + oth.name);
+  bEn.onclick = () => { stCmp.en = !stCmp.en; r.classList.toggle('show-en', stCmp.en); bEn.classList.toggle('active', stCmp.en); };
+  bX.onclick = () => { stCmp.x = !stCmp.x; r.classList.toggle('show-x', stCmp.x); bX.classList.toggle('active', stCmp.x); };
+  bar.append(back, bEn, bX);
+  const card = el('div', 'card');
+  card.append(el('h3', '', `${c.icon} ${c.title[lang]}`), el('p', 'note', `${c.title.en}. Tap a word. 🔊 plays a sentence, 🌐 shows its translations.`));
+  c.s.forEach(row => {
+    const d = el('div', 'sen'), hear = el('button', '', '🔊'), peek = el('button', '', '🌐'), body = el('div'), txt = el('div', 'txt');
+    hear.title = 'Hear this sentence'; hear.onclick = () => { unlockAudio(); speak(row[T].replace(/[„“”"«»]/g, '')); };
+    peek.title = 'Show the translations of this sentence'; peek.onclick = () => d.classList.toggle('open');
+    txt.append(wordify(row[T]));
+    const tEn = el('div', 'tr tr-en'), tX = el('div', 'tr tr-x');
+    tEn.append(el('b', '', 'EN'), row[0]); tX.append(el('b', '', oth.code.toUpperCase()), row[X]);
+    body.append(txt, tEn, tX); d.append(hear, body, peek); card.append(d);
+  });
+  const fin = el('button', 'primary', '✓ I finished this chapter'), msg = el('p', 'note');
+  fin.style.marginTop = '14px';
+  fin.onclick = () => {
+    closeWord();
+    const p = (profile.stories ||= {})[c.id] ||= { n:0 };
+    p.n++; p.done = today();
+    if (!profile.days.includes(today())) profile.days.push(today());
+    save('profile', profile);
+    fin.disabled = true; fin.textContent = '✓ Finished';
+    const next = STORIES.chapters[i + 1];
+    msg.textContent = `Well done. That counts as today's practice: your streak is ${streak()} ${streak() === 1 ? 'day' : 'days'}. The words you tapped are in Progress > Word bank.`;
+    if (next) { const nb = el('button', 'primary', 'Next chapter →'); nb.style.marginRight = '8px'; nb.onclick = () => { stOpen = i + 1; renderStories(); window.scrollTo(0, 0); }; msg.after(nb); }
+  };
+  card.append(fin, msg);
+  r.replaceChildren(bar, card);
 }
 
 function addMsg(cls, text, extra) {
@@ -1924,6 +2020,7 @@ function refreshUI() {
   syncTimed(); syncAuto();
   if (!$('view-cards').classList.contains('hidden')) nextCard();
   if (!$('view-progress').classList.contains('hidden')) renderProgress();
+  if (!$('view-stories').classList.contains('hidden')) renderStories();
 }
 (async function init() {
   if (SYNC) await pull();

@@ -101,6 +101,18 @@
   .art-der { color:#2f6fed; } .art-die { color:#d6336c; } .art-das { color:#2f9e44; }
   .langbar { flex-basis:100%; display:flex; gap:6px; flex-wrap:wrap; }
   .langbar button { padding:3px 12px; font-size:14px; }
+  main { padding-bottom:96px; }
+  #bottomnav { position:fixed; left:0; right:0; bottom:0; z-index:5; display:flex; background:var(--card); border-top:1px solid var(--line); padding-bottom:env(safe-area-inset-bottom); }
+  #bottomnav button { flex:1; border:0; border-radius:0; background:none; padding:8px 4px 7px; font-size:12px; color:var(--mute); display:flex; flex-direction:column; align-items:center; gap:1px; position:relative; }
+  #bottomnav button .ni { font-size:22px; line-height:1.1; }
+  #bottomnav button.active { color:var(--accent); font-weight:600; border:0; }
+  #bottomnav button.active::before { content:''; position:absolute; top:0; left:25%; right:25%; height:3px; border-radius:0 0 3px 3px; background:var(--accent); }
+  .dueDot { position:absolute; top:6px; left:calc(50% + 10px); width:9px; height:9px; border-radius:50%; background:var(--bad); }
+  #subnav { position:fixed; left:0; right:0; bottom:calc(58px + env(safe-area-inset-bottom)); z-index:6; max-width:360px; margin:0 auto 8px; background:var(--card); border:1px solid var(--line); border-radius:14px; box-shadow:0 6px 24px rgba(0,0,0,.25); padding:6px; display:flex; flex-direction:column; }
+  #subnav.hidden { display:none; }
+  #subnav button { border:0; background:none; text-align:left; padding:12px 14px; font-size:16px; border-radius:10px; display:flex; gap:10px; align-items:center; }
+  #subnav button.active { background:rgba(111,155,255,.15); color:var(--accent); font-weight:600; }
+  #subnav .ni { font-size:20px; }
   #timer { font-weight:600; color:var(--warn); margin:0 0 0 4px; }
 </style>
 </head>
@@ -128,14 +140,19 @@
 <header>
   <h1><img src="logo.svg" alt="" width="28" height="28" style="vertical-align:-7px;margin-right:8px;border-radius:7px">Lingo Tutor</h1>
   <span id="dots" class="dots"></span>
-  <button id="tab-chat" class="active">Chat</button>
-  <button id="tab-cards">Cards <span id="due"></span></button>
-  <button id="tab-pron">Pronounce</button>
-  <button id="tab-stories">Stories</button>
-  <button id="tab-progress">Progress</button>
-  <button id="tab-settings">Settings</button>
   <div id="langbar" class="langbar"></div>
 </header>
+<div id="subnav" class="hidden" role="menu">
+  <button id="tab-cards"><span class="ni">🗂️</span> Cards <span id="due"></span></button>
+  <button id="tab-pron"><span class="ni">🎤</span> Pronounce</button>
+  <button id="tab-stories"><span class="ni">📖</span> Stories</button>
+</div>
+<nav id="bottomnav">
+  <button id="tab-chat" class="active"><span class="ni">💬</span>Chat</button>
+  <button id="nav-learn"><span class="ni">📚</span>Learn <span id="dueDot" class="dueDot hidden"></span></button>
+  <button id="tab-progress"><span class="ni">📈</span>Progress</button>
+  <button id="tab-settings"><span class="ni">⚙️</span>Settings</button>
+</nav>
 <div id="healthbar" class="hbar hidden"></div>
 <main>
   <section id="view-settings" class="hidden">
@@ -498,6 +515,8 @@ function show(tab) {
     $('view-'+t).classList.toggle('hidden', t !== tab);
     $('tab-'+t).classList.toggle('active', t === tab);
   }
+  $('nav-learn').classList.toggle('active', ['cards', 'pron', 'stories'].includes(tab));   // the Learn button lights up for its three pages
+  $('subnav').classList.add('hidden');
   closeWord();
   if (tab === 'cards') nextCard();
   if (tab === 'stories') renderStories();
@@ -509,6 +528,9 @@ $('tab-cards').onclick = () => show('cards');
 $('tab-pron').onclick = () => show('pron');
 $('tab-stories').onclick = () => show('stories');
 $('tab-settings').onclick = () => show('settings');
+$('nav-learn').onclick = e => { e.stopPropagation(); $('subnav').classList.toggle('hidden'); };   // Learn opens its list: Cards, Pronounce, Stories
+document.addEventListener('click', e => { if (!e.target.closest('#subnav')) $('subnav').classList.add('hidden'); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') $('subnav').classList.add('hidden'); });
 
 // ---------- settings ----------
 const formKeys = () => Object.keys(cfg).filter(k => $(k) && $(k).tagName !== 'BUTTON' && k !== 'target');   // autoSend/pauseSecs live on the chat screen
@@ -1577,7 +1599,7 @@ function addCard(front, back, type = 'vocab', unit) {
   return true;
 }
 function dueCards() { return cards.filter(c => c.due <= Date.now()); }
-function updateDue() { const n = dueCards().length; $('due').textContent = n ? `(${n})` : ''; }
+function updateDue() { const n = dueCards().length; $('dueDot').classList.toggle('hidden', !n); $('due').textContent = n ? `(${n})` : ''; }
 
 function tint(e) {   // German nouns: colour the article (der blue, die pink, das green) so gender sticks
   const m = lang === 'de' && e.textContent.match(/^((?:Answer: )?)(der|die|das) (\S+)$/i);

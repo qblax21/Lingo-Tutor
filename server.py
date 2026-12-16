@@ -289,11 +289,41 @@ def _voice_state():
     return {"local": not missing, "missing": missing}
 
 
+_ollama_down_since = 0.0
+_ollama_tried = 0.0
+
+
+def _revive_ollama():
+    """Called when the page asks for the status and Ollama does not answer: start it, or restart it if its process is stuck.
+    Only for a local Ollama on Windows, and at most once a minute."""
+    import time
+    global _ollama_tried
+    exe = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
+    if os.name != "nt" or not exe.exists() or urlparse(OLLAMA).hostname not in ("127.0.0.1", "localhost") or time.time() - _ollama_tried < 60:
+        return
+    running = "ollama.exe" in subprocess.run(["tasklist", "/FI", "IMAGENAME eq ollama.exe", "/NH"], capture_output=True, text=True).stdout.lower()
+    if running and time.time() - _ollama_down_since < 30:
+        return  # it may just be starting up: give it 30 seconds before calling it stuck
+    _ollama_tried = time.time()
+    if running:
+        subprocess.run(["taskkill", "/F", "/IM", "ollama.exe"], capture_output=True)
+        time.sleep(2)
+    subprocess.Popen([str(exe), "serve"], creationflags=0x08000008, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def _ollama_state():
+    global _ollama_down_since
+    import time
     try:
         with urllib.request.urlopen(OLLAMA + "/api/tags", timeout=2) as r:
+            _ollama_down_since = 0.0
             return {"up": True, "models": [m.get("name", "") for m in json.load(r).get("models", [])]}
     except Exception:
+        _ollama_down_since = _ollama_down_since or time.time()
+        try:
+            _revive_ollama()
+        except Exception:
+            pass
         return {"up": False, "models": []}
 
 

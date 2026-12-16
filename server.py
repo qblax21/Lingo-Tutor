@@ -150,6 +150,113 @@ def score_pronunciation(audio, lang, target):
     return {"words": out, "heard": " ".join(hw), "extra": extra, "score": score}
 
 
+# ---- article import: fetch a web page and pull out its readable text (the page is only downloaded; nothing about you is sent) ----
+MAX_PAGE = 2_000_000
+
+
+def _check_public(url):
+    """Only http(s) links to public internet addresses: never this PC, the home network or Tailscale."""
+    import ipaddress, socket
+    p = urlparse(url)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        raise ValueError("Only http and https links work.")
+    try:
+        infos = socket.getaddrinfo(p.hostname, p.port or (443 if p.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
+    except socket.gaierror:
+        raise ValueError("Could not find that website.")
+    for info in infos:
+        if not ipaddress.ip_address(info[4][0].split("%")[0]).is_global:
+            raise ValueError("That link points to a private address on this network, so it is not fetched.")
+
+
+class _SafeRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _check_public(newurl)  # every hop is checked, so a redirect cannot lead inside the network
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _page_text(html):
+    from html.parser import HTMLParser
+
+    class P(HTMLParser):
+        SKIP = {"script", "style", "noscript", "nav", "footer", "header", "aside", "form", "svg", "iframe", "button", "select", "figcaption"}
+        PARA = {"p", "h1", "h2", "h3", "li", "blockquote"}
+
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.skip = self.article = 0
+            self.title, self.in_title = "", False
+            self.buf, self.alls, self.arts = None, [], []
+
+        def handle_starttag(self, tag, attrs):
+            if tag in self.SKIP:
+                self.skip += 1
+            elif tag == "title":
+                self.in_title = True
+            elif tag == "article":
+                self.article += 1
+            elif tag in self.PARA and not self.skip:
+                self._flush()
+                self.buf = []
+
+        def handle_endtag(self, tag):
+            if tag in self.SKIP:
+                self.skip = max(0, self.skip - 1)
+            elif tag == "title":
+                self.in_title = False
+            elif tag == "article":
+                self.article = max(0, self.article - 1)
+            elif tag in self.PARA:
+                self._flush()
+
+        def handle_data(self, d):
+            if self.in_title:
+                self.title += d
+            elif self.buf is not None and not self.skip:
+                self.buf.append(d)
+
+        def _flush(self):
+            if self.buf is not None:
+                t = " ".join("".join(self.buf).split())
+                if len(t) >= 25 or (t and len(t.split()) >= 3):
+                    self.alls.append(t)
+                    if self.article:
+                        self.arts.append(t)
+            self.buf = None
+
+    p = P()
+    p.feed(html)
+    p._flush()
+    paras = p.arts if len(p.arts) >= 3 else p.alls
+    return " ".join(p.title.split()), "\n\n".join(paras)
+
+
+def fetch_article(url):
+    import re
+    url = (url or "").strip()
+    _check_public(url)
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; LingoTutor/1.0)", "Accept": "text/html,text/plain;q=0.9"})
+    with urllib.request.build_opener(_SafeRedirect).open(req, timeout=15) as r:
+        ctype = r.headers.get("Content-Type", "")
+        if "html" not in ctype and "text" not in ctype:
+            raise ValueError("That link is not a web page or a text file.")
+        raw = r.read(MAX_PAGE + 1)
+        charset = r.headers.get_content_charset()
+    if len(raw) > MAX_PAGE:
+        raise ValueError("That page is too large.")
+    if not charset:
+        m = re.search(rb"charset=[\"']?([\w-]+)", raw[:3000])
+        charset = m.group(1).decode() if m else "utf-8"
+    try:
+        text = raw.decode(charset, "replace")
+    except LookupError:
+        text = raw.decode("utf-8", "replace")
+    title, body = _page_text(text) if "html" in ctype else ("", text.strip())
+    if len(body) < 80:
+        raise ValueError("Could not find readable text on that page. Paste the text instead.")
+    return {"title": title[:120], "text": body[:20000]}
+
+
 def synthesize(text, lang, slow=False, speed=1.0):
     import io, wave
     from piper import PiperVoice, SynthesisConfig
@@ -271,6 +378,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps(res).encode())
             except Exception as e:
                 return self._send(503, json.dumps({"error": f"Pronunciation check unavailable: {e}"}).encode())
+        if path.path == "/fetch":
+            try:
+                return self._send(200, json.dumps(fetch_article(json.loads(data).get("url"))).encode())
+            except Exception as e:
+                msg = str(e) if isinstance(e, ValueError) else f"Could not fetch that link ({type(e).__name__}: {e})"
+                return self._send(400, json.dumps({"error": msg}).encode())
         if path.path == "/tts":
             try:
                 req = json.loads(data)

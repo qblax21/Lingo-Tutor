@@ -43,6 +43,10 @@
   #wordpop .st.on { border-color:var(--accent); color:var(--accent); font-weight:600; }
   .wbk span.s-learning { border-style:solid; border-color:var(--warn); }
   .wbk span.s-known { opacity:.65; }
+  .wt .w.learning.l1 { border-bottom-color:#c98200; }
+  .wt .w.learning.l2 { border-bottom-color:#d9a02a; }
+  .wt .w.learning.l3 { border-bottom-color:#e6bb5e; }
+  .wt .w.learning.l4 { border-bottom-color:#f0d594; border-bottom-style:dotted; }
   .stc { cursor:pointer; display:flex; gap:12px; align-items:center; }
   .stc:hover { border-color:var(--accent); }
   .stc .ic { font-size:30px; }
@@ -698,42 +702,77 @@ function unitWord(k) {   // a word's meaning from the Beginner Path lists (singl
   }
   return unitIdx.map.get(k);
 }
+// Sub-levels (LingQ style): 0 New, 1 Seen, 2 Familiar, 3 Recognised, 4 Almost known (all "learning"), 5 Known.
+// A tracked word moves up one level each day you meet it in a text (see bumpWords), up to 4. e.lv = the level it has reached,
+// e.bd = the last day it moved (or was first met), e.mk = what YOU marked (new / learning / known): New and Known are never changed by meeting the word.
+const LV_NAMES = ['New', 'Seen', 'Familiar', 'Recognised', 'Almost known', 'Known'], MAXLV = 4;
+const WORD_RE = /\p{L}+(?:['’-]\p{L}+)*/gu;   // a hyphen keeps one word together: chamo-me, U-Bahn
 function wordInfo(raw, idx = cardIndex()) {
   const k = wkey(raw), e = bank[k], c = idx.get(k), u = unitWord(k);
   let s = e?.s || 'new';
   if (c && !e?.me) s = c.box >= 2 ? 'known' : 'learning';
+  const lv = s === 'new' ? 0 : s === 'known' ? 5 : Math.min(MAXLV, Math.max(e?.lv || 1, c ? c.box + 1 : 1));   // a card in box 0 or 1 counts as level 1 or 2
   const g = storyGloss(k);   // the story glossary comes last: the lists and your own edits are better
-  return { k, e, c, s, w:e?.w || (c && trimWord(c.front.split(/\s+/).pop())) || trimWord(raw), meaning:e?.m || c?.back || u?.back || g?.m || chatGloss.get(k) || '', base:e?.b || (u && u.front !== trimWord(raw) ? u.front : '') || g?.b || '' };
+  return { k, e, c, s, lv, w:e?.w || (c && trimWord(c.front.split(/\s+/).pop())) || trimWord(raw), meaning:e?.m || c?.back || u?.back || g?.m || chatGloss.get(k) || '', base:e?.b || (u && u.front !== trimWord(raw) ? u.front : '') || g?.b || '' };
 }
 const bankList = () => { const idx = cardIndex(), keys = new Set([...Object.keys(bank), ...idx.keys()]); return [...keys].map(k => wordInfo(k, idx)); };
 function touchWord(raw) {   // you met or tapped this word: it is in the bank from now on
   const k = wkey(raw); if (!k) return null;
-  const e = bank[k] ||= { w:trimWord(raw), s:'new', n:0, t:0 };
+  const e = bank[k] ||= { w:trimWord(raw), s:'new', n:0, t:0, bd:today() };   // meeting it now counts as today's sighting
   e.n++; e.t = Date.now(); save();
   return e;
 }
-function setStatus(k, s) { const e = bank[k]; if (!e) return; e.s = s; e.me = Date.now(); save(); }
+function setStatus(k, s) {   // you chose: this level is yours, and New / Known are never moved by meeting the word again
+  const e = bank[k]; if (!e) return;
+  e.s = s; e.me = Date.now(); e.mk = s;
+  if (s === 'learning') e.lv = Math.max(e.lv || 0, 1); else delete e.lv;
+  save();
+}
+const lockedLevel = e => { const mine = e && (e.mk || (e.me ? e.s : '')); return mine === 'new' || mine === 'known'; };   // (older saves have me but no mk)
+function bumpWords(text) {   // you met these words in a text (a tutor reply, a finished chapter or article): each tracked word moves up one level, at most once a day
+  const idx = cardIndex(), day = today(), seen = new Set(), moved = [];
+  for (const m of String(text).matchAll(WORD_RE)) {
+    const k = wkey(m[0]); if (!k || seen.has(k)) continue; seen.add(k);
+    const e = bank[k], c = idx.get(k);
+    if (!e && !c) continue;                                  // only words you track: tapped, saved, or on a flashcard
+    if (lockedLevel(e)) continue;                            // you set this level yourself
+    if (e?.bd === day) continue;                             // once a day, so reading one chapter ten times does not graduate a word
+    const i = wordInfo(k, idx);
+    if (i.s === 'known' || i.lv >= MAXLV) continue;
+    const w = bank[k] ||= { w:i.w, s:'new', n:0, t:0 };
+    w.s = 'learning'; w.lv = i.lv + 1; w.bd = day;
+    moved.push({ k, w:i.w, from:i.lv, to:w.lv });
+  }
+  if (moved.length) { save(); refreshWords(); }
+  return moved;
+}
+const movedText = mv => `${mv.length} of your words moved up a level: ${mv.slice(0, 8).map(m => `${m.w} → ${LV_NAMES[m.to]}`).join(', ')}${mv.length > 8 ? ', …' : ''}.`;
 function noteSaved(word, meaning) {   // a word the tutor offered and you saved as a card
   const e = touchWord(word); if (!e) return;
   if (meaning && !e.m) e.m = meaning;
-  e.s = 'learning'; save();
+  e.s = 'learning'; delete e.mk; save();
 }
 function wordify(text) {   // the tutor's line, with each word tappable (and the ones you are learning underlined)
   const wrap = document.createElement('span'); wrap.className = 'wt';
   const idx = cardIndex(); let last = 0;
-  for (const m of String(text).matchAll(/\p{L}+(?:['’-]\p{L}+)*/gu)) {   // a hyphen keeps one word together: chamo-me, U-Bahn
+  for (const m of String(text).matchAll(WORD_RE)) {
     if (m.index > last) wrap.append(text.slice(last, m.index));
     const s = el('span', 'w', m[0]); s.dataset.k = wkey(m[0]);
-    if (cfg.hiWords !== 'off' && wordInfo(m[0], idx).s === 'learning') s.classList.add('learning');
+    markWord(s, wordInfo(m[0], idx));
     s.onclick = () => openWord(m[0], text);
     wrap.append(s); last = m.index + m[0].length;
   }
   if (last < text.length) wrap.append(text.slice(last));
   return wrap;
 }
-function refreshWords() {   // after a status changes: re-underline every copy of the word on screen
+function markWord(s, i) {   // underline a word you are learning; the colour fades as its level (1 to 4) rises
+  const on = cfg.hiWords !== 'off' && i.s === 'learning';
+  s.classList.toggle('learning', on);
+  for (let n = 1; n <= MAXLV; n++) s.classList.toggle('l' + n, on && i.lv === n);
+}
+function refreshWords() {   // after a status or level changes: re-underline every copy of the word on screen
   const idx = cardIndex();
-  for (const s of document.querySelectorAll('.wt .w')) s.classList.toggle('learning', cfg.hiWords !== 'off' && wordInfo(s.dataset.k, idx).s === 'learning');
+  for (const s of document.querySelectorAll('.wt .w')) markWord(s, wordInfo(s.dataset.k, idx));
 }
 async function lookupWord(word, sentence) {   // meaning and base form from the model: a guess, so it is labelled
   const sys = `You are a ${cfg.target} dictionary for a ${cfg.native}-speaking beginner${lang === 'pt' ? ' (European Portuguese from Portugal)' : ''}. Return ONLY JSON: {"meaning":"a dictionary gloss of THIS ONE WORD only, never of the sentence, at most 3 words, e.g. ${lang === 'pt' ? 'estás -> you are; do -> of the; pão -> bread' : 'gehst -> you go; dem -> the (to the); Brot -> bread'}","base":"its dictionary form: the infinitive for a verb, the singular with its article for a noun, otherwise the word itself"}.`;
@@ -752,12 +791,13 @@ function openWord(raw, sentence = '') {
   const hear = el('button', '', '🔊'); hear.title = 'Hear it'; hear.onclick = () => { unlockAudio(); speak(e.w); };
   const x = el('button', '', '✕'); x.title = 'Close'; x.style.marginLeft = 'auto'; x.onclick = closeWord;
   head.append(big, hear, x);
-  const base = el('div', 'note'), tag = el('div', 'note'), meaning = el('input'), btns = el('div'), card = el('button', '');
+  const base = el('div', 'note'), lvl = el('div', 'note'), tag = el('div', 'note'), meaning = el('input'), btns = el('div'), card = el('button', '');
   meaning.placeholder = 'Meaning (type your own if you like)'; meaning.style.marginTop = '8px';
   meaning.onchange = () => { e.m = meaning.value.trim(); delete e.g; tag.textContent = ''; save(); };
   const paint = () => {
     const i = wordInfo(k);
     base.textContent = i.base && wkey(i.base) !== k ? `Base form: ${i.base}` : '';
+    lvl.textContent = i.s === 'learning' ? `Level ${i.lv} of ${MAXLV}: ${LV_NAMES[i.lv]}. ${lockedLevel(i.e) ? '' : 'It moves up a level each day you meet it again in a story, article or tutor reply.'}` : i.s === 'known' ? 'Known.' : '';
     for (const b of btns.children) if (b.dataset.s) b.classList.toggle('on', b.dataset.s === i.s);
     card.textContent = i.c ? `✓ Flashcard (box ${i.c.box})` : '＋ Make a flashcard'; card.disabled = !!i.c;
     refreshWords();
@@ -769,10 +809,10 @@ function openWord(raw, sentence = '') {
   card.className = 'st';
   card.onclick = () => {
     const i = wordInfo(k), front = i.base && cardWord({ front:i.base }) === k ? i.base : e.w;
-    addCard(front, meaning.value.trim() || i.meaning || '?'); e.s = 'learning'; delete e.me; save(); paint();
+    addCard(front, meaning.value.trim() || i.meaning || '?'); e.s = 'learning'; delete e.me; delete e.mk; save(); paint();
   };
   btns.append(card);
-  pop.append(head, base, meaning, tag, btns);
+  pop.append(head, base, meaning, lvl, tag, btns);
   document.body.append(pop);
   const i = wordInfo(k);
   meaning.value = i.meaning;
@@ -796,7 +836,7 @@ function renderBank() {
     const b = el('button', f === bankFilter ? 'active' : '', label); b.onclick = () => { bankFilter = f; renderBank(); }; return b;
   }));
   const shown = all.filter(x => bankFilter === 'all' || x.s === bankFilter).sort((a, b) => (b.e?.t || 0) - (a.e?.t || 0) || a.w.localeCompare(b.w)).slice(0, 120);
-  $('pgWords').replaceChildren(...shown.map(x => { const s = el('span', 's-' + x.s, x.meaning ? `${x.w} — ${x.meaning}` : x.w); s.onclick = () => openWord(x.w); return s; }));
+  $('pgWords').replaceChildren(...shown.map(x => { const s = el('span', 's-' + x.s, (x.meaning ? `${x.w} — ${x.meaning}` : x.w) + (x.s === 'learning' ? ` · L${x.lv}` : '')); s.onclick = () => openWord(x.w); return s; }));
 }
 
 // ---------- stories: one short story, told in German and European Portuguese; tap any word ----------
@@ -814,10 +854,11 @@ const stCmp = { en:false, x:false };   // show the English / the other language 
 let stTapped = new Set();   // the words tapped while reading the open chapter
 function renderStories() {
   const list = $('stList'), read = $('stRead');
-  if (stFor !== who + '/' + lang) { stFor = who + '/' + lang; stOpen = null; stCmp.en = cfg.reveal === 'show'; stCmp.x = false; }
+  if (stFor !== who + '/' + lang) { stFor = who + '/' + lang; stOpen = null; artOpen = null; artFormOpen = false; stCmp.en = cfg.reveal === 'show'; stCmp.x = false; }
+  if (artOpen != null && profile.articles?.[artOpen]) return openArticle(artOpen);
+  artOpen = null; read.classList.add('hidden'); list.classList.remove('hidden');
   if (!storyOK()) {
-    list.classList.remove('hidden'); read.classList.add('hidden');
-    list.replaceChildren(el('div', 'card', 'Stories are written for German and Português (PT) so far. Pick one of them at the top.'));
+    list.replaceChildren(el('div', 'card', 'The stories are written for German and Português (PT) so far. You can still import texts here in any language.'), articlesCard());
     return;
   }
   if (stOpen != null && STORIES.chapters[stOpen]) return openChapter(stOpen);
@@ -833,7 +874,7 @@ function renderStories() {
     d.append(el('span', 'ic', c.icon), t);
     d.onclick = () => { stOpen = i; renderStories(); window.scrollTo(0, 0); };
     return d;
-  }));
+  }), articlesCard());
 }
 function openChapter(i) {
   const c = STORIES.chapters[i], oth = OTHER[lang], T = SI[lang], X = SI[oth.code], r = $('stRead');
@@ -848,36 +889,163 @@ function openChapter(i) {
   bar.append(back, bEn, bX);
   const card = el('div', 'card');
   card.append(el('h3', '', `${c.icon} ${c.title[lang]}`), el('p', 'note', `${c.title.en}. Tap a word. 🔊 plays a sentence, 🌐 shows its translations.`));
-  c.s.forEach(row => {
-    const d = el('div', 'sen'), hear = el('button', '', '🔊'), peek = el('button', '', '🌐'), body = el('div'), txt = el('div', 'txt');
-    hear.title = 'Hear this sentence'; hear.onclick = () => { unlockAudio(); speak(row[T].replace(/[„“”"«»]/g, '')); };
-    peek.title = 'Show the translations of this sentence'; peek.onclick = () => d.classList.toggle('open');
-    txt.append(wordify(row[T]));
-    const tEn = el('div', 'tr tr-en'), tX = el('div', 'tr tr-x');
-    tEn.append(el('b', '', 'EN'), row[0]); tX.append(el('b', '', oth.code.toUpperCase()), row[X]);
-    body.append(txt, tEn, tX); d.append(hear, body, peek); card.append(d);
-  });
+  c.s.forEach(row => card.append(senRow(row[T], [['tr-en', 'EN', row[0]], ['tr-x', oth.code.toUpperCase(), row[X]]])));
   const fin = el('button', 'primary', '✓ I finished this chapter'), msg = el('p', 'note');
   fin.style.marginTop = '14px';
-  fin.onclick = () => {
-    closeWord();
-    const p = (profile.stories ||= {})[c.id] ||= { n:0 };
-    p.n++; p.done = today();
-    if (!profile.days.includes(today())) profile.days.push(today());
-    save('profile', profile);
-    fin.disabled = true; fin.textContent = '✓ Finished';
-    const next = STORIES.chapters[i + 1];
-    msg.textContent = `Well done. That counts as today's practice: your streak is ${streak()} ${streak() === 1 ? 'day' : 'days'}. The words you tapped are in Progress > Word bank.`;
-    const fresh = [...stTapped].map(k => wordInfo(k)).filter(i => i.s === 'new' && !i.e?.me && bank[i.k]);   // looked up, but not marked either way
-    if (fresh.length) {
-      const box = el('div', 'words'), go = el('button', '', `Mark these ${fresh.length} ${fresh.length === 1 ? 'word' : 'words'} as Learning`);
-      for (const i of fresh) { const s = el('span', '', i.meaning ? `${i.w} — ${i.meaning}` : i.w); s.onclick = () => openWord(i.w); box.append(s); }
-      go.style.marginTop = '8px';
-      go.onclick = () => { for (const i of fresh) setStatus(i.k, 'learning'); refreshWords(); go.disabled = true; go.textContent = '✓ Marked as Learning: the tutor will work them into conversations'; };
-      msg.after(box, go);
+  const next = STORIES.chapters[i + 1], nb = next && el('button', 'primary', 'Next chapter →');
+  if (nb) { nb.style.marginRight = '8px'; nb.onclick = () => { stOpen = i + 1; renderStories(); window.scrollTo(0, 0); }; }
+  fin.onclick = () => finishReading(fin, msg, c.s.map(row => row[T]).join(' '), () => { const p = (profile.stories ||= {})[c.id] ||= { n:0 }; p.n++; p.done = today(); }, nb);
+  card.append(fin, msg);
+  r.replaceChildren(bar, card);
+}
+function senRow(text, lines, extra) {   // one sentence of a story or article: 🔊, the tappable text, and translation lines shown by 🌐 (lines: [[class, label, text]])
+  const d = el('div', 'sen'), hear = el('button', '', '🔊'), peek = el('button', '', '🌐'), body = el('div'), txt = el('div', 'txt');
+  hear.title = 'Hear this sentence'; hear.onclick = () => { unlockAudio(); speak(text.replace(/[„“”"«»]/g, '')); };
+  peek.title = 'Show the translations of this sentence'; peek.onclick = () => d.classList.toggle('open');
+  txt.append(wordify(text));
+  body.append(txt, ...lines.map(([cls, label, t]) => { const x = el('div', 'tr ' + cls); x.append(el('b', '', label), t); return x; }));
+  if (extra) body.append(extra);
+  d.append(hear, body, peek);
+  if (!lines.length) peek.style.visibility = 'hidden';
+  return d;
+}
+function finishReading(fin, msg, text, record, nextBtn) {   // "I finished": a practice day, every tracked word in the text moves up a level, and the words you only looked up can be marked Learning
+  closeWord(); record();
+  if (!profile.days.includes(today())) profile.days.push(today());
+  const moved = bumpWords(text);
+  save('profile', profile);
+  fin.disabled = true; fin.textContent = '✓ Finished';
+  msg.textContent = `Well done. That counts as today's practice: your streak is ${streak()} ${streak() === 1 ? 'day' : 'days'}. The words you tapped are in Progress > Word bank. ${moved.length ? movedText(moved) : ''}`;
+  const fresh = [...stTapped].map(k => wordInfo(k)).filter(i => i.s === 'new' && !i.e?.me && bank[i.k]);   // looked up, but not marked either way
+  if (fresh.length) {
+    const box = el('div', 'words'), go = el('button', '', `Mark these ${fresh.length} ${fresh.length === 1 ? 'word' : 'words'} as Learning`);
+    for (const i of fresh) { const s = el('span', '', i.meaning ? `${i.w} — ${i.meaning}` : i.w); s.onclick = () => openWord(i.w); box.append(s); }
+    go.style.marginTop = '8px';
+    go.onclick = () => { for (const i of fresh) setStatus(i.k, 'learning'); refreshWords(); go.disabled = true; go.textContent = '✓ Marked as Learning: the tutor will work them into conversations'; };
+    msg.after(box, go);
+  }
+  if (nextBtn) msg.after(nextBtn);
+}
+
+// ---------- imported texts: paste an article or give a link; the AI translates it into your language, and you read it like a story ----------
+// profile.articles (per person and language): [{ id, title, date, src, mode, rows:[{ t:the text in your language, o:the original sentence }], n:times finished, done:date }]
+let artOpen = null, artFormOpen = false, artBusy = false;
+const ART_MAX = 60, ART_KEEP = 20;   // sentences per text, and how many texts are kept
+const ABBR = /^(?:Dr|Prof|Hr|Fr|Nr|Mr|Mrs|Ms|St|Sr|Sra|Dra|vs|etc|bzw|ca|usw|inkl|ggf|Str|z\.B|d\.h|u\.a|e\.g|i\.e|[\p{Lu}])\.$/iu;
+function splitSentences(text) {   // sentences in order (paragraphs and abbreviations respected); very long ones are cut at commas
+  const out = [];
+  for (const para of String(text).replace(/\r/g, '').split('\n')) {
+    const p = para.replace(/\s+/g, ' ').trim(); if (!p) continue;
+    let cur = '';
+    for (const part of p.split(/(?<=[.!?…]["”“»)]?)\s+(?=["„“«(¿¡]?[\p{Lu}\d])/u)) {
+      if (cur && ABBR.test(cur.split(' ').pop())) cur += ' ' + part; else { if (cur) out.push(cur); cur = part; }
     }
-    if (next) { const nb = el('button', 'primary', 'Next chapter →'); nb.style.marginRight = '8px'; nb.onclick = () => { stOpen = i + 1; renderStories(); window.scrollTo(0, 0); }; msg.after(nb); }
+    if (cur) out.push(cur);
+  }
+  return out.flatMap(s => {
+    if (s.length <= 350) return [s];
+    const pieces = [], parts = s.split(/(?<=[,;:])\s+/); let cur = '';
+    for (const x of parts) { if (cur && (cur + ' ' + x).length > 350) { pieces.push(cur); cur = x; } else cur = cur ? cur + ' ' + x : x; }
+    if (cur) pieces.push(cur);
+    return pieces;
+  });
+}
+function fixPT(t) {   // the model slipped in "estou falando": that one is a safe swap (-> estou a falar). Nouns (a geladeira -> o frigorífico) change gender and articles, so those are left, and the orange PT-PT note flags them on the sentence
+  if (lang !== 'pt') return t;
+  for (const m of [...t.matchAll(BR_GERUND)].reverse()) {
+    const p = brazilPairs(m[0]).find(x => x.said === m[0]);
+    if (p) t = t.slice(0, m.index) + p.use + t.slice(m.index + m[0].length);
+  }
+  return t;
+}
+async function translateBatch(sents, simple) {   // the same number of sentences back, in your target language
+  const sys = `You translate texts for a language learner into ${cfg.target}.${lang === 'pt' ? '\n' + PT_RULES : ''}\n${simple ? 'Use short, simple sentences and common everyday words a beginner knows, keeping the meaning.' : 'Translate faithfully and naturally; do not add, skip or summarise anything.'} The input is a numbered list of sentences. Return ONLY JSON: {"t":["translation of sentence 1","translation of sentence 2"]} with exactly one string per input sentence, in the same order (never merge or split sentences, no numbers in the strings).`;
+  const ask = async list => {
+    const out = await callLLM(sys, [{ role:'user', content:list.map((s, i) => `${i + 1}. ${s}`).join('\n') }]);
+    const o = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1));
+    if (!Array.isArray(o.t) || o.t.length !== list.length || o.t.some(x => typeof x !== 'string' || !x.trim())) throw new Error('unexpected answer');
+    return o.t.map(x => fixPT(x.replace(/^\s*\d+[.)]\s+/, '').trim()));
   };
+  try { return await ask(sents); } catch { const out = []; for (const s of sents) out.push((await ask([s]))[0]); return out; }   // one by one if the batch came back wrong
+}
+async function importArticle(f) {
+  const say = t => { f.status.textContent = t; };
+  if (artBusy) return;
+  const text = f.text.value.trim(), mode = f.mode.value;
+  if (!text) return say('Paste a text, or fetch a link, first.');
+  if (mode !== 'asis' && !llmReady()) return say('The AI is not set up yet: open Settings.');
+  const all = splitSentences(text), sents = all.slice(0, ART_MAX);
+  artBusy = true; f.go.disabled = true;
+  try {
+    const rows = [];
+    if (mode === 'asis') for (const s of sents) rows.push({ t:s, o:'' });
+    else for (let i = 0; i < sents.length; i += 6) {
+      say(`Translating… ${i} of ${sents.length} sentences (the local model needs a few seconds for each batch)`);
+      const batch = sents.slice(i, i + 6), tr = await translateBatch(batch, mode === 'simple');
+      batch.forEach((s, j) => rows.push({ t:tr[j], o:s }));
+    }
+    const title = f.title.value.trim() || sents[0].split(' ').slice(0, 7).join(' ') + (sents[0].split(' ').length > 7 ? '…' : '');
+    const arts = profile.articles ||= [];
+    arts.unshift({ id:Date.now().toString(36), title:title.slice(0, 80), date:today(), src:f.url.value.trim().slice(0, 300), mode, rows, n:0 });
+    arts.length = Math.min(arts.length, ART_KEEP);
+    save('profile', profile);
+    artFormOpen = false; artOpen = 0; renderStories(); window.scrollTo(0, 0);
+    if (all.length > ART_MAX) $('stRead').prepend(el('div', 'note', `Only the first ${ART_MAX} sentences were imported (the text had ${all.length}).`));
+  } catch (e) { say('Could not translate: ' + (e.message || e) + ' (is the AI running?)'); }
+  finally { artBusy = false; f.go.disabled = false; }
+}
+function articlesCard() {
+  const box = el('div', 'card');
+  box.append(el('h3', '', '📰 My texts'), el('p', 'note', `Paste an article or any text, or give a link, and the AI translates it into ${cfg.target || 'your language'}. You read it like a story: tap a word for its meaning and level, 🔊 hears a sentence, 🌐 shows the original. A small local model does the translating, so double-check anything important. Finishing a text counts as a practice day.`));
+  for (const [i, a] of (profile.articles || []).entries()) {
+    const d = el('div', 'card stc'), t = el('div'), del = el('button', '', '🗑');
+    t.append(el('div', '', a.title), el('div', 'note', `${a.date} · ${a.rows.length} sentences${a.mode === 'asis' ? ' · not translated' : a.mode === 'simple' ? ' · simplified' : ''}${a.n ? ` · ✓ read ${a.done}` : ''}`));
+    t.firstChild.style.fontWeight = '600'; t.style.flex = '1';
+    del.title = 'Delete this text'; del.onclick = ev => { ev.stopPropagation(); if (confirm(`Delete "${a.title}"?`)) { profile.articles.splice(i, 1); save('profile', profile); renderStories(); } };
+    d.append(el('span', 'ic', '📰'), t, del);
+    d.onclick = () => { artOpen = i; renderStories(); window.scrollTo(0, 0); };
+    box.append(d);
+  }
+  const open = el('button', artFormOpen ? 'active' : '', artFormOpen ? '✕ Close' : '＋ Import a text');
+  open.onclick = () => { artFormOpen = !artFormOpen; renderStories(); };
+  box.append(open);
+  if (!artFormOpen) return box;
+  const f = { title:el('input'), url:el('input'), text:el('textarea'), mode:el('select'), go:el('button', 'primary', 'Translate and save'), status:el('p', 'note') }, fetchBtn = el('button', '', 'Fetch text');
+  f.title.placeholder = 'Title (optional)'; f.url.placeholder = 'Link to an article (optional)'; f.text.rows = 8; f.text.placeholder = 'Paste the text here, or fetch it from a link above.';
+  for (const [v, l] of [['tr', `Translate it into ${cfg.target || 'my language'}`], ['simple', `Translate and simplify it for a beginner`], ['asis', `It is already in ${cfg.target || 'my language'}: use it as it is`]]) f.mode.append(new Option(l, v));
+  fetchBtn.onclick = async () => {
+    const u = f.url.value.trim(); if (!u) return (f.status.textContent = 'Type a link first.');
+    f.status.textContent = 'Fetching…'; fetchBtn.disabled = true;
+    try {
+      const r = await fetch('/fetch', { method:'POST', body:JSON.stringify({ url:u }) }), j = await r.json();
+      if (!r.ok) throw new Error(j.error);
+      f.text.value = j.text; if (!f.title.value) f.title.value = j.title || '';
+      f.status.textContent = `Fetched ${j.text.length} characters. Read it over, then translate.`;
+    } catch (e) { f.status.textContent = 'Could not fetch that link: ' + (e.message || e) + ' You can paste the text instead.'; }
+    fetchBtn.disabled = false;
+  };
+  f.go.onclick = () => importArticle(f);
+  const ur = el('div', 'row'); ur.append(f.url, fetchBtn);
+  for (const x of [f.title, ur, f.text, f.mode]) x.style.marginTop = '8px';
+  f.go.style.marginTop = '8px';
+  box.append(f.title, ur, f.text, f.mode, f.go, f.status, el('p', 'note', 'A link is downloaded by this PC (only the page is fetched; nothing about you is sent). The text goes to the AI you chose in Settings: the local model by default.'));
+  return box;
+}
+function openArticle(i) {
+  const a = profile.articles[i], r = $('stRead');
+  $('stList').classList.add('hidden'); r.classList.remove('hidden');
+  stTapped = new Set(); r.onclick = e => { const w = e.target.closest?.('.w'); if (w) stTapped.add(w.dataset.k); };
+  r.classList.remove('show-en'); r.classList.remove('show-x');
+  const bar = el('div', 'row'); bar.style.flexWrap = 'wrap';
+  const back = el('button', '', '← My texts'); back.onclick = () => { closeWord(); artOpen = null; renderStories(); };
+  bar.append(back);
+  if (a.mode !== 'asis') { const bX = el('button', '', '🌐 Original'); bX.onclick = () => { r.classList.toggle('show-x'); bX.classList.toggle('active', r.classList.contains('show-x')); }; bar.append(bX); }
+  const card = el('div', 'card');
+  card.append(el('h3', '', `📰 ${a.title}`), el('p', 'note', `${a.date} · tap a word. 🔊 plays a sentence${a.mode === 'asis' ? '' : ', 🌐 shows the original'}. ${a.mode === 'asis' ? '' : 'This is an AI translation: it can contain mistakes.'}${a.src ? ' Source: ' + a.src : ''}`));
+  for (const row of a.rows) card.append(senRow(row.t, row.o ? [['tr-x', 'ORIG', row.o]] : [], lang === 'pt' ? ptNote(row.t) : null));
+  const fin = el('button', 'primary', '✓ I finished this text'), msg = el('p', 'note');
+  fin.style.marginTop = '14px';
+  fin.onclick = () => finishReading(fin, msg, a.rows.map(x => x.t).join(' '), () => { a.n = (a.n || 0) + 1; a.done = today(); }, null);
   card.append(fin, msg);
   r.replaceChildren(bar, card);
 }
@@ -1032,6 +1200,10 @@ function renderAI(obj, fresh) {
   if (fresh && offered.length && obj.reply) {   // which of the words you are learning the tutor actually used
     const rs = new Set(obj.reply.match(/\p{L}+/gu)?.map(stem) || []), used = offered.filter(x => rs.has(x.stem));
     if (used.length) box.appendChild(el('div', 'note', '🔁 Your learning words: ' + used.map(x => x.text.replace(/ \(.*$/, '')).join(', ')));
+  }
+  if (fresh && obj.reply) {   // you have now seen these words again: the ones you track move up a level (once a day each)
+    const mv = bumpWords(obj.reply);
+    if (mv.length) box.appendChild(el('div', 'note', '⬆ ' + mv.slice(0, 6).map(m => `${m.w}: ${LV_NAMES[m.to]}`).join(' · ') + (mv.length > 6 ? ` · +${mv.length - 6} more` : '')));
   }
   addMsg('ai', obj.reply, box);
   if (fresh && cfg.timed && obj.reply) startTimer();
@@ -1588,7 +1760,7 @@ function grade(ok) {
   unlockAudio();
   current.box = ok ? Math.min(current.box + 1, DAYS.length - 1) : 0;
   if (!ok) current.miss = (current.miss || 0) + 1;
-  { const k = cardWord(current); if (k && bank[k]) delete bank[k].me; }   // a review hands the word's status back to its card
+  { const k = cardWord(current); if (k && bank[k]) { delete bank[k].me; delete bank[k].mk; } }   // a review hands the word's status back to its card
   current.due = Date.now() + (ok ? DAYS[current.box] * 864e5 : 60e3);
   if (!profile.days.includes(today())) profile.days.push(today());
   save('cards', cards); save('profile', profile); updateDue();

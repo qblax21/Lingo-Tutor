@@ -190,6 +190,10 @@
         <option value="claude-sonnet-5-5">Sonnet 5.5 (smarter)</option>
       </select>
       <p><button id="save" class="primary">Save</button> <button id="reset">Clear chat</button></p>
+      <label>Social apps in my target language</label>
+      <p class="note" id="socialNote"></p>
+      <div id="socialLinks" class="row" style="flex-wrap:wrap"></div>
+      <p class="note">To switch back to English: open the same page and choose <b>English</b> (or use the same buttons again). On a phone, the apps' own Settings has the same option (often under Accessibility, display and languages), and some follow the phone's language instead.</p>
       <label>Backup of this person (chats, cards, settings — not your API key)</label>
       <p><button id="export">Export</button> <label style="display:inline"><span class="btn" style="border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer;color:var(--ink);font-size:16px">Import</span><input id="import" type="file" accept="application/json" hidden></label></p>
       <label>People on this PC</label>
@@ -508,7 +512,14 @@ $('tab-settings').onclick = () => show('settings');
 
 // ---------- settings ----------
 const formKeys = () => Object.keys(cfg).filter(k => $(k) && $(k).tagName !== 'BUTTON' && k !== 'target');   // autoSend/pauseSecs live on the chat screen
-function fillSettings() { for (const k of formKeys()) $(k).value = cfg[k]; $('target').value = cfg.target; $('voiceSpeedVal').textContent = vspeed().toFixed(2).replace(/0$/, '') + '×'; }
+const SOCIAL = [['X', 'https://x.com/settings/language'], ['Facebook', 'https://www.facebook.com/settings/?tab=language'], ['Instagram', 'https://www.instagram.com/accounts/edit/'],
+  ['Reddit', 'https://www.reddit.com/settings/account'], ['LinkedIn', 'https://www.linkedin.com/mypreferences/d/language'], ['Google / YouTube', 'https://myaccount.google.com/language']];
+function fillSocial() {   // links that open each site's language page: this app cannot change another app's settings itself
+  const pick = lang === 'pt' ? 'Português (Portugal)' : lang === 'de' ? 'Deutsch' : cfg.target;
+  $('socialNote').textContent = `Each button opens that site's language page in a new tab (log in if asked). Choose ${pick}${lang === 'pt' ? ' (if a site only offers plain "Português", that may be the Brazilian version)' : ''}, save, and reload the site. Instagram's page is just account settings: look for Language there or at the bottom of the site. If a page has moved, look under Settings > Language.`;
+  $('socialLinks').replaceChildren(...SOCIAL.map(([n, u]) => { const a = el('a', 'btn', n); a.href = u; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.style.cssText = 'border:1px solid var(--line);border-radius:8px;padding:6px 12px;color:var(--ink);text-decoration:none'; return a; }));
+}
+function fillSettings() { fillSocial(); for (const k of formKeys()) $(k).value = cfg[k]; $('target').value = cfg.target; $('voiceSpeedVal').textContent = vspeed().toFixed(2).replace(/0$/, '') + '×'; }
 $('voiceSpeed').oninput = () => { cfg.voiceSpeed = $('voiceSpeed').value; $('voiceSpeedVal').textContent = vspeed().toFixed(2).replace(/0$/, '') + '×'; };   // applies at once
 $('voiceSpeed').onchange = () => save();   // and is saved for this person
 $('voiceTest').onclick = () => { unlockAudio(); speak(lang === 'pt' ? 'Olá, como estás? Estou a aprender português.' : lang === 'de' ? 'Hallo, wie geht es dir? Ich lerne Deutsch.' : 'Hello, how are you?'); };

@@ -99,8 +99,14 @@
   .ptnote { color:var(--warn); font-size:13px; margin-bottom:4px; }
   .miss { color:var(--bad); text-decoration:underline; font-weight:700; }
   .art-der { color:#2f6fed; } .art-die { color:#d6336c; } .art-das { color:#2f9e44; }
-  .langbar { flex-basis:100%; display:flex; gap:6px; flex-wrap:wrap; }
-  .langbar button { padding:3px 12px; font-size:14px; }
+  .langbar { flex-basis:100%; display:flex; gap:6px; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; }
+  .langbar::-webkit-scrollbar { display:none; }
+  .langbar button { padding:2px 10px; font-size:13px; flex:none; white-space:nowrap; }
+  header { padding:6px 12px; gap:6px 8px; }
+  header h1 { font-size:16px; }
+  .dots { gap:7px; }
+  .dot { font-size:0; }
+  #whoslot button { padding:2px 10px; font-size:13px; }
   main { padding-bottom:96px; }
   #bottomnav { position:fixed; left:0; right:0; bottom:0; z-index:5; display:flex; background:var(--card); border-top:1px solid var(--line); padding-bottom:env(safe-area-inset-bottom); }
   #bottomnav button { flex:1; border:0; border-radius:0; background:none; padding:8px 4px 7px; font-size:12px; color:var(--mute); display:flex; flex-direction:column; align-items:center; gap:1px; position:relative; }
@@ -138,8 +144,9 @@
   </div>
 </div>
 <header>
-  <h1><img src="logo.svg" alt="" width="28" height="28" style="vertical-align:-7px;margin-right:8px;border-radius:7px">Lingo Tutor</h1>
+  <h1><img src="logo.svg" alt="" width="24" height="24" style="vertical-align:-6px;margin-right:6px;border-radius:6px">Lingo Tutor</h1>
   <span id="dots" class="dots"></span>
+  <span id="whoslot"></span>
   <div id="langbar" class="langbar"></div>
 </header>
 <div id="subnav" class="hidden" role="menu">
@@ -439,9 +446,10 @@ function renderLangBar() {
     tb.onclick = startToday;
     bar.append(tb);
   }
-  const me = el('button', '', '👤 ' + (store?.name || '')); me.title = "Who's learning?"; me.style.marginLeft = 'auto';
+  const me = el('button', '', '👤 ' + (store?.name || '')); me.title = "Who's learning?";
   me.onclick = showWho;
-  bar.append(add, me);
+  $('whoslot').replaceChildren(me);
+  bar.append(add);
 }
 function stopActivity() { stopRec(); stopTimer(); talkMode = false; syncTalk(); player.pause(); if ('speechSynthesis' in window) speechSynthesis.cancel(); }
 function switchTo(id, name) {   // false if it could not switch

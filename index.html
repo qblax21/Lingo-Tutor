@@ -264,6 +264,8 @@
     <div class="card">
       <h3>📚 Word bank</h3>
       <p id="pgWordNote" class="note"></p>
+      <p><button id="pgCheckBtn">✅ Check my learning words</button></p>
+      <div id="pgCheck"></div>
       <p class="row" id="pgWordFilter" style="flex-wrap:wrap"></p>
       <div id="pgWords" class="words wbk"></div>
     </div>
@@ -787,6 +789,7 @@ function mergeEntries(dst, src) {   // fold one entry into another: the higher l
   if (dst.s === 'learning') { const lv = Math.max(dst.lv || 0, src.lv || 0, 1); dst.lv = lv; } else delete dst.lv;
   dst.n = (dst.n || 0) + (src.n || 0); dst.t = Math.max(dst.t || 0, src.t || 0);
   if ((src.bd || '') > (dst.bd || '')) dst.bd = src.bd;
+  for (const f of ['md', 'ck']) if ((src[f] || '') > (dst[f] || '')) dst[f] = src[f];
   if (src.m && (!dst.m || (dst.g === 'ai' && src.g !== 'ai'))) { dst.m = src.m; if (src.g) dst.g = src.g; else delete dst.g; }   // a meaning you typed beats a model guess
   if (!dst.b && src.b) dst.b = src.b;
   for (const f of [...(src.fm || []), src.w]) if (f) addForm(dst, f);
@@ -843,7 +846,7 @@ function touchWord(raw) {   // you met or tapped this word: it is in the bank fr
   const e = bank[k] ||= { w:headWord(b) || trimWord(raw), s:'new', n:0, t:0, bd:today() };   // meeting it now counts as today's sighting
   if (b && !e.b && headKey(b) === k) e.b = b;
   addForm(e, raw);
-  e.n++; e.t = Date.now(); save();
+  e.n++; e.t = Date.now(); e.md = today(); save();
   return e;
 }
 function setStatus(k, s) {   // you chose: this level is yours, and New / Known are never moved by meeting the word again
@@ -860,6 +863,7 @@ function bumpWords(text) {   // you met these words in a text (a tutor reply, a 
     const k = lemOf(f), e = bank[k], c = idx.get(k);
     if (!e && !c) continue;                                  // only words you track: tapped, saved, or on a flashcard
     if (e && addForm(e, m[0])) forms = true;                 // a new form of a tracked word: remember you met it
+    if (e && e.md !== day) { e.md = day; forms = true; }     // and when you last met it (the word check prefers words you have not met lately)
     if (seen.has(k)) continue; seen.add(k);
     if (lockedLevel(e)) continue;                            // you set this level yourself
     if (e?.bd === day) continue;                             // once a day, so reading one chapter ten times does not graduate a word
@@ -962,6 +966,8 @@ function openWord(raw, sentence = '') {
 }
 let bankFilter = 'all';
 function renderBank() {
+  $('pgCheckBtn').onclick = startBankCheck;
+  if (bankCheck && (bankCheck.who !== who || bankCheck.lang !== lang)) { bankCheck = null; $('pgCheck').replaceChildren(); }
   const all = bankList(), n = s => all.filter(x => x.s === s).length;
   $('pgWordNote').textContent = all.length ? `${all.length} words: ${n('new')} new · ${n('learning')} learning · ${n('known')} known. Tap a word in a tutor message to add it here; words on your flashcards are in it automatically.` : 'No words yet. Tap any word in a tutor message to see its meaning and add it here; words on your flashcards are in it automatically.';
   $('pgWordFilter').replaceChildren(...[['all', 'All'], ['new', 'New'], ['learning', 'Learning'], ['known', 'Known']].map(([f, label]) => {
@@ -969,6 +975,85 @@ function renderBank() {
   }));
   const shown = all.filter(x => bankFilter === 'all' || x.s === bankFilter).sort((a, b) => (b.e?.t || 0) - (a.e?.t || 0) || a.w.localeCompare(b.w)).slice(0, 120);
   $('pgWords').replaceChildren(...shown.map(x => { const s = el('span', 's-' + x.s, (x.meaning ? `${x.label} — ${x.meaning}` : x.label) + (x.s === 'learning' ? ` · L${x.lv}` : '')); s.onclick = () => openWord(x.w); return s; }));
+}
+
+// ---------- "Check my learning words": the English is shown, you type the word; at the end of Today and from Progress > Word bank ----------
+// Up to 5 words with status Learning, preferring level 3-4 and words not met for a few days. A right answer is one level up (and counts
+// as today's bump); a wrong one never lowers the level. e.ck = the day a word was last checked: it is not asked again that day.
+const CHECK = { n:5, staleDays:3 };
+const lastMet = e => e?.md || [e?.bd || '', e?.t ? ymd(new Date(e.t)) : ''].sort().pop();
+function checkPrompt(i) {   // the English to show, without a bracketed hint that gives the answer away
+  return i.meaning.replace(/\s*\([^)]*\)/g, m => (m.match(/\p{L}+/gu) || []).some(w => w.length > 2 && stem(w) === stem(i.w)) ? '' : m).trim();
+}
+function checkAnswers(i) {   // the base form (with or without its article), plus a form you met whose own glossary meaning is exactly what is shown
+  return [...new Set([i.label, i.w, ...i.forms.filter(f => storyGloss(wkey(f))?.m === i.meaning)])];
+}
+function checkPicks() {
+  const day = today(), old = ymd(new Date(Date.now() - CHECK.staleDays * 864e5));
+  const score = i => (i.lv >= 3 ? 2 : 0) + (lastMet(i.e) <= old ? 1 : 0);
+  return bankList().filter(i => i.s === 'learning' && i.meaning && i.meaning !== '?' && i.e?.ck !== day && checkPrompt(i))
+    .sort((a, b) => score(b) - score(a) || lastMet(a.e).localeCompare(lastMet(b.e)) || (a.e?.t || 0) - (b.e?.t || 0))
+    .slice(0, CHECK.n).map(i => i.k);
+}
+const newCheck = () => ({ keys:checkPicks(), i:0, right:0, asked:0, who, lang });
+function checkEntry(i) { return bank[i.k] ||= { w:i.w, s:'learning', n:0, t:0, fm:[] }; }   // (a word known only from its flashcard has no entry yet)
+function wordCheck(box, st, done) {   // ask word st.i of the check in this box; done() runs after the last one
+  if (st.who !== who || st.lang !== lang) return box.replaceChildren();
+  if (st.answered) { st.answered = false; st.i++; }   // drawn again after an answer (you left and came back): go on to the next
+  while (st.i < st.keys.length && wordInfo(st.keys[st.i]).s !== 'learning') st.i++;   // marked New or Known meanwhile
+  if (st.i >= st.keys.length) return done();
+  const i = wordInfo(st.keys[st.i]), answers = checkAnswers(i);
+  const ask = el('p', 'note', `Word ${st.i + 1} of ${st.keys.length}: type it in ${cfg.target} (base form)`), q = el('div', 'big', checkPrompt(i));
+  const input = el('input'); input.autocomplete = 'off'; input.autocapitalize = 'off'; input.spellcheck = false; input.placeholder = 'Your answer…';
+  const go = el('button', 'primary', 'Check'), row = el('p', 'row'); row.append(go);
+  const body = el('div'); body.append(input, row);
+  box.replaceChildren(ask, q, body);
+  const next = () => wordCheck(box, st, done);
+  const check = () => {
+    const g = input.value; if (!tidy(g)) return input.focus();
+    const res = gradeListen(g, answers), say = i.label, e = checkEntry(i), cur = wordInfo(i.k);
+    logAccent(res); st.answered = true; st.asked++;
+    e.ck = e.md = today();
+    const out = el('p', res.ok ? 'good' : 'bad', res.ok ? '✓ Right' : res.accents ? 'Look at the accents' : 'Not quite');
+    const word = el('div', 'big', say); tint(word);
+    const hear = el('button', '', '🔊 Hear it'); hear.onclick = () => { unlockAudio(); speak(say); };
+    const diff = el('p', 'note'), lvl = el('p', 'note'), btns = el('p', 'row'); btns.style.flexWrap = 'wrap';
+    btns.append(hear);
+    if (res.ok) {
+      st.right++; e.s = 'learning'; e.bd = today();
+      if (cur.lv < MAXLV) { e.lv = cur.lv + 1; lvl.textContent = `⬆ Level ${e.lv} of ${MAXLV}: ${LV_NAMES[e.lv]}.`; }
+      else {
+        e.lv = MAXLV; lvl.textContent = `Level ${MAXLV} of ${MAXLV}: ${LV_NAMES[MAXLV]}.`;
+        const k = el('button', '', 'Mark Known?'); k.onclick = () => { setStatus(i.k, 'known'); refreshWords(); k.disabled = true; k.textContent = '✓ Marked Known'; renderBank(); };
+        btns.append(k);
+      }
+    } else {
+      lvl.textContent = `Its level stays at ${cur.lv} of ${MAXLV}.`;
+      const has = !!cur.c, f = el('button', '', has ? '✓ Already a flashcard' : '＋ Add as flashcard'); f.disabled = has;
+      f.onclick = () => { addCard(say, i.meaning); f.disabled = true; f.textContent = '✓ Added to flashcards'; renderBank(); };
+      btns.append(f);
+    }
+    const nx = el('button', 'primary', st.i + 1 < st.keys.length ? 'Next →' : 'Finish →'); nx.onclick = next; btns.append(nx);
+    body.replaceChildren(out, word, diff, lvl, btns);
+    if (res.almost) out.after(el('p', 'almost', 'Almost: watch the accent'));
+    if (!res.ok || res.almost) diffLines(diff, res, say);
+    brazilTyped(g, say, out);
+    save(); refreshWords(); renderBank();
+    nx.focus(); unlockAudio(); speak(say);
+  };
+  go.onclick = check;
+  input.addEventListener('keydown', ev => { if (ev.key === 'Enter') check(); });
+  input.focus();
+}
+let bankCheck = null;   // the check running in Progress > Word bank
+function startBankCheck() {
+  const box = $('pgCheck'); bankCheck = newCheck();
+  const close = () => { bankCheck = null; box.replaceChildren(); renderBank(); };
+  if (!bankCheck.keys.length) { box.replaceChildren(el('p', 'note', 'No words to check right now: you need words marked Learning that have a meaning, and each is asked once a day.')); return; }
+  const inner = el('div'), stop = el('button', '', 'Close'); stop.onclick = close;
+  box.replaceChildren(inner, stop);
+  const st = bankCheck;
+  wordCheck(inner, st, () => { inner.replaceChildren(el('p', '', `Done: ${st.right} of ${st.asked} right.`)); renderBank(); });
 }
 
 // ---------- stories: one short story, told in German and European Portuguese; tap any word ----------
@@ -2205,6 +2290,10 @@ function todayStep() {   // show whatever comes next
     return startRole();
   }
   renderToday();
+  if (t.stage === 'words') {
+    const box = el('div'); $('cardbox').replaceChildren(el('h3', '', '✅ Check my learning words'), box);
+    return wordCheck(box, t.check ||= newCheck(), () => { t.stage = 'summary'; todayStep(); });
+  }
   if (t.stage === 'role') {
     const box = $('cardbox'), b = el('button', 'primary', 'Back to the role-play →');
     b.onclick = () => show('chat');
@@ -2272,11 +2361,14 @@ function recordToday() {   // finishing a Today session counts as a practice day
 }
 function finishRole() {
   if (!tdy || tdy.stage !== 'role') return;
-  tdy.stage = 'summary'; recordToday(); show('cards');
+  tdy.check = newCheck();
+  tdy.stage = tdy.check.keys.length ? 'words' : 'summary';   // the last step: check some learning words (the day already counts)
+  recordToday(); show('cards');
 }
 function skipToday() {   // jump to the next part
   const t = tdy;
-  if (t.stage === 'review') t.i = t.due.length;
+  if (t.stage === 'words') t.stage = 'summary';
+  else if (t.stage === 'review') t.i = t.due.length;
   else if (t.stage === 'new' || t.stage === 'check') { t.stage = 'check'; t.i = t.words.length; }
   else return;
   todayStep();
@@ -2293,14 +2385,14 @@ function renderToday() {
   bar.classList.toggle('hidden', !t); cb.classList.toggle('hidden', !(t && t.stage === 'role'));
   if (!t) return;
   saveToday();   // every step change is saved, so a reload can continue from here
-  const steps = ['Review', 'New words', 'Role-play', 'Summary'], now = { review:0, new:1, check:1, role:2, summary:3 }[t.stage];
+  const steps = ['Review', 'New words', 'Role-play', 'Word check', 'Summary'], now = { review:0, new:1, check:1, role:2, words:3, summary:4 }[t.stage];
   const sp = el('div', 'todaysteps');
   steps.forEach((s, i) => sp.append(el('span', i === now ? 'now' : i < now ? 'past' : '', `${i + 1}. ${s}`)));
-  const detail = { review:`Card ${Math.min(t.i + 1, t.due.length)} of ${t.due.length}`, new:`Word ${Math.min(t.i + 1, t.fresh.length)} of ${t.fresh.length}`, check:`Quick check ${Math.min(t.i + 1, t.words.length)} of ${t.words.length}`, role:'', summary:'' }[t.stage];
+  const detail = { review:`Card ${Math.min(t.i + 1, t.due.length)} of ${t.due.length}`, new:`Word ${Math.min(t.i + 1, t.fresh.length)} of ${t.fresh.length}`, check:`Quick check ${Math.min(t.i + 1, t.words.length)} of ${t.words.length}`, role:'', words:'', summary:'' }[t.stage];
   const row = el('div', 'row'); row.style.marginTop = '6px';
   if (detail) row.append(el('span', 'note', detail));
-  if (t.stage === 'review' || t.stage === 'new' || t.stage === 'check') { const k = el('button', '', 'Skip this part'); k.onclick = skipToday; row.append(k); }
-  if (t.stage !== 'summary') { const q = el('button', '', 'Quit Today'); q.onclick = () => { if (confirm('Quit Today and forget where you are in it? (What you have answered so far is kept. To carry on later instead, just leave this page: the Today button will say Continue Today.)')) { quitToday(true); show('cards'); } }; row.append(q); }
+  if (t.stage === 'review' || t.stage === 'new' || t.stage === 'check' || t.stage === 'words') { const k = el('button', '', 'Skip this part'); k.onclick = skipToday; row.append(k); }
+  if (t.stage !== 'summary' && t.stage !== 'words') { const q = el('button', '', 'Quit Today'); q.onclick = () => { if (confirm('Quit Today and forget where you are in it? (What you have answered so far is kept. To carry on later instead, just leave this page: the Today button will say Continue Today.)')) { quitToday(true); show('cards'); } }; row.append(q); }
   bar.replaceChildren(sp, row);
   if (t.stage === 'role') {
     const clock = el('b'), tick = () => { const left = Math.max(0, Math.round((t.roleEnd - Date.now()) / 1000)); clock.textContent = left ? `⏳ ${mmss(left)} left` : "⏳ Time's up: finish your answer, then tap Finish"; };
@@ -2320,6 +2412,7 @@ function renderSummary() {
   stats.append(tile(s.reviewed ? `${s.right}/${s.reviewed}` : '–', 'reviews right'), tile(t.words.length, 'new words'), tile(t.msgs, 'role-play messages'), tile(streak() + ' 🔥', 'day streak'));
   const part = (title, lines) => { const d = el('div'); d.style.textAlign = 'left'; d.append(el('b', '', title)); for (const l of lines) d.append(el('div', 'note', l)); return d; };
   const parts = [];
+  if (t.check?.asked) parts.push(part(`Word check: ${t.check.right} of ${t.check.asked} right`, []));
   if (t.words.length) parts.push(part(`New words (${s.checkRight}/${s.checked} remembered straight away)`, t.fresh.map(f => `${f.front} — ${f.back}`)));
   const again = [...s.missed.map(f => `${f} (missed in review)`), ...t.errs.slice(0, 3).map(e => `“${e.wrong}” → “${e.right}”`)];
   if (again.length) parts.push(part('Worth another look', again));

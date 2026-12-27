@@ -381,6 +381,7 @@ function enterLang(id) {   // make a language the active one
   if (tdy && (tdy.lang !== id || tdy.who !== who)) { clearInterval(todayTimer); tdy = null; }   // a Today session belongs to one person and language
   if (cfg.mode === 'today' && !tdy) cfg.mode = 'chat';   // (a reload in the middle of Today's role-play)
   try { localStorage.setItem('lang:' + who, id); } catch {}
+  if (groupReady && groupBank()) setTimeout(() => save(), 0);   // forms of one word share one entry (a one-time merge of older saves)
 }
 function flush() {   // copy what is on screen back into the store
   if (!store || !lang) return;
@@ -733,7 +734,7 @@ function cardWord(c) {   // the one word a vocabulary card teaches ("der Kaffee"
   if (t.length === 2 && ARTICLES.has(t[0].toLowerCase())) t.shift();
   return t.length === 1 ? wkey(t[0]) : '';
 }
-const cardIndex = () => { const m = new Map(); for (const c of cards) { const k = cardWord(c); if (k && !m.has(k)) m.set(k, c); } return m; };
+const cardIndex = () => { const m = new Map(); for (const c of cards) { const k = lemOf(cardWord(c)); if (k && !m.has(k)) m.set(k, c); } return m; };
 let unitIdx = { lang:'', map:null };
 function unitWord(k) {   // a word's meaning from the Beginner Path lists (single-word items only)
   if (unitIdx.lang !== lang) {
@@ -743,23 +744,105 @@ function unitWord(k) {   // a word's meaning from the Beginner Path lists (singl
   }
   return unitIdx.map.get(k);
 }
+// ----- base forms: every form of a word is filed under one entry (the infinitive for a verb, the singular with its article for a noun) -----
+// bank key = the base form's word ("kommen", "stadt"); e.w = that word, e.b = the base form as shown ("die Stadt"), e.fm = the forms you have met ("kommt", "kommen").
+// Where a base form comes from, in this order: (1) the story glossary's dictionary form, (2) the Beginner Path lists, (3) the base form the word lookup returned
+// (kept in e.fm so it is remembered). Words are never grouped because they merely look alike, only because one of these three says so.
+const headKey = s => { const t = String(s || '').trim().split(/\s+/); if (t.length === 2 && ARTICLES.has(t[0].toLowerCase())) t.shift(); return t.length === 1 ? wkey(t[0]) : ''; };   // "die Stadt" -> stadt; "in dem" -> '' (not one word)
+const headWord = s => { const t = String(s || '').trim().split(/\s+/); if (t.length === 2 && ARTICLES.has(t[0].toLowerCase())) t.shift(); return t.length === 1 ? trimWord(t[0]) : ''; };
+function baseStr(k) {   // the dictionary form of a word from the hand-written sources: the story glossary, then the Beginner Path lists ("der Kaffee")
+  const g = storyGloss(k); if (g?.b) return g.b;
+  return unitWord(k)?.front || '';
+}
+let fmCache = { b:null, v:-1, map:null }, fmVer = 0;
+function formMap() {   // form -> base key, for the forms of words whose base form came from a word lookup
+  if (fmCache.b !== bank || fmCache.v !== fmVer) {
+    const m = new Map();
+    for (const [lk, e] of Object.entries(bank)) for (const f of e.fm || []) { const fk = wkey(f); if (fk !== lk) m.set(fk, lk); }
+    fmCache = { b:bank, v:fmVer, map:m };
+  }
+  return fmCache.map;
+}
+function lemOf(k) {   // the bank key a word (any form of it) is filed under
+  for (let n = 0; n < 4 && k; n++) {
+    const h = headKey(storyGloss(k)?.b) || (unitWord(k) ? k : '') || formMap().get(k) || k;
+    if (h === k) return k;
+    k = h;
+  }
+  return k;
+}
+function addForm(e, raw) {   // remember that you met this form of the word
+  const f = trimWord(raw); if (!f) return false;
+  e.fm ||= [];
+  if (e.fm.some(x => wkey(x) === wkey(f))) return false;
+  e.fm.push(f); fmVer++; return true;
+}
+const stemsOf = x => [...new Set([x.w, ...(x.forms || [])].map(stem))];
+const RANK = { new:0, learning:1, known:2 };
+function mergeEntries(dst, src) {   // fold one entry into another: the higher level, and any status you chose yourself, are kept
+  const mine = e => e.mk || (e.me ? e.s : '');   // (older saves have me but no mk)
+  const dm = mine(dst), sm = mine(src);
+  if (sm && (!dm || (src.me || 0) > (dst.me || 0))) { dst.mk = sm; dst.s = sm; dst.me = src.me || Date.now(); }   // if you marked both, the more recent choice wins
+  else if (!dm) dst.s = RANK[src.s] > RANK[dst.s || 'new'] ? src.s : (dst.s || src.s || 'new');
+  if (dst.s === 'learning') { const lv = Math.max(dst.lv || 0, src.lv || 0, 1); dst.lv = lv; } else delete dst.lv;
+  dst.n = (dst.n || 0) + (src.n || 0); dst.t = Math.max(dst.t || 0, src.t || 0);
+  if ((src.bd || '') > (dst.bd || '')) dst.bd = src.bd;
+  if (src.m && (!dst.m || (dst.g === 'ai' && src.g !== 'ai'))) { dst.m = src.m; if (src.g) dst.g = src.g; else delete dst.g; }   // a meaning you typed beats a model guess
+  if (!dst.b && src.b) dst.b = src.b;
+  for (const f of [...(src.fm || []), src.w]) if (f) addForm(dst, f);
+  fmVer++;
+}
+function regroup(k, base) {   // the word lookup gave this word's base form: file the entry under it (only when nothing hand-written already says where it belongs)
+  const nk = lemOf(headKey(base)); if (!nk || nk === k) return k;
+  const src = bank[k]; if (!src) return k;
+  const dst = bank[nk] ||= { w:headWord(base) || trimWord(base), s:'new', n:0, t:0, bd:src.bd };
+  mergeEntries(dst, src); dst.b ||= base; delete bank[k]; fmVer++;
+  return nk;
+}
+var groupReady = false;   // (var: enterLang may run before this part of the script has)
+function groupBank() {   // group the bank under base forms: merges the entries that are forms of one word (idempotent; true if anything changed)
+  let changed = false;
+  for (const e of Object.values(bank)) if (!e.fm) { e.fm = e.w ? [e.w] : []; changed = true; }   // an entry made before forms were kept: the word you tapped is a form you met
+  const tgt = new Map();
+  for (const k of Object.keys(bank)) {
+    const e = bank[k]; let t = lemOf(k);
+    if (t === k && e.b) { const h = headKey(e.b); if (h) t = lemOf(h); }   // the base form a past lookup stored
+    tgt.set(k, t);
+  }
+  for (const [k, t] of tgt) {
+    if (t === k || !bank[k] || tgt.get(t) === k) continue;   // (two entries pointing at each other: leave both)
+    const src = bank[k], b = baseStr(k) || (headKey(src.b) === t ? src.b : '');
+    const dst = bank[t] ||= { w:headWord(b) || t, s:'new', n:0, t:0, bd:src.bd };
+    mergeEntries(dst, src);
+    if (b && !dst.b) dst.b = b;
+    delete bank[k]; changed = true;
+  }
+  if (changed) fmVer++;
+  return changed;
+}
 // Sub-levels (LingQ style): 0 New, 1 Seen, 2 Familiar, 3 Recognised, 4 Almost known (all "learning"), 5 Known.
 // A tracked word moves up one level each day you meet it in a text (see bumpWords), up to 4. e.lv = the level it has reached,
 // e.bd = the last day it moved (or was first met), e.mk = what YOU marked (new / learning / known): New and Known are never changed by meeting the word.
 const LV_NAMES = ['New', 'Seen', 'Familiar', 'Recognised', 'Almost known', 'Known'], MAXLV = 4;
 const WORD_RE = /\p{L}+(?:['’-]\p{L}+)*/gu;   // a hyphen keeps one word together: chamo-me, U-Bahn
-function wordInfo(raw, idx = cardIndex()) {
-  const k = wkey(raw), e = bank[k], c = idx.get(k), u = unitWord(k);
+function wordInfo(raw, idx = cardIndex()) {   // raw = any form of the word (or its key): everything is looked up under the base form
+  const f = wkey(raw), k = lemOf(f), e = bank[k], c = idx.get(k), u = unitWord(k);
   let s = e?.s || 'new';
   if (c && !e?.me) s = c.box >= 2 ? 'known' : 'learning';
   const lv = s === 'new' ? 0 : s === 'known' ? 5 : Math.min(MAXLV, Math.max(e?.lv || 1, c ? c.box + 1 : 1));   // a card in box 0 or 1 counts as level 1 or 2
-  const g = storyGloss(k);   // the story glossary comes last: the lists and your own edits are better
-  return { k, e, c, s, lv, w:e?.w || (c && trimWord(c.front.split(/\s+/).pop())) || trimWord(raw), meaning:e?.m || c?.back || u?.back || g?.m || chatGloss.get(k) || '', base:e?.b || (u && u.front !== trimWord(raw) ? u.front : '') || g?.b || '' };
+  let g = storyGloss(k) || storyGloss(f);   // the story glossary comes last: the lists and your own edits are better
+  if (!g) for (const x of e?.fm || []) if ((g = storyGloss(wkey(x)))) break;
+  const w = e?.w || (c && trimWord(c.front.split(/\s+/).pop())) || trimWord(raw);
+  const label = (e?.b && headKey(e.b) === k ? e.b : '') || (c ? c.front : '') || u?.front || w;   // the base form as shown: "die Stadt", "kommen"
+  return { k, f, e, c, s, lv, w, label, base:label, forms:e?.fm || [], meaning:e?.m || c?.back || u?.back || g?.m || chatGloss.get(k) || chatGloss.get(f) || '' };
 }
 const bankList = () => { const idx = cardIndex(), keys = new Set([...Object.keys(bank), ...idx.keys()]); return [...keys].map(k => wordInfo(k, idx)); };
 function touchWord(raw) {   // you met or tapped this word: it is in the bank from now on
-  const k = wkey(raw); if (!k) return null;
-  const e = bank[k] ||= { w:trimWord(raw), s:'new', n:0, t:0, bd:today() };   // meeting it now counts as today's sighting
+  const f = wkey(raw); if (!f) return null;
+  const k = lemOf(f), b = baseStr(f);   // any form lands on the entry of its base form
+  const e = bank[k] ||= { w:headWord(b) || trimWord(raw), s:'new', n:0, t:0, bd:today() };   // meeting it now counts as today's sighting
+  if (b && !e.b && headKey(b) === k) e.b = b;
+  addForm(e, raw);
   e.n++; e.t = Date.now(); save();
   return e;
 }
@@ -770,21 +853,25 @@ function setStatus(k, s) {   // you chose: this level is yours, and New / Known 
   save();
 }
 const lockedLevel = e => { const mine = e && (e.mk || (e.me ? e.s : '')); return mine === 'new' || mine === 'known'; };   // (older saves have me but no mk)
-function bumpWords(text) {   // you met these words in a text (a tutor reply, a finished chapter or article): each tracked word moves up one level, at most once a day
-  const idx = cardIndex(), day = today(), seen = new Set(), moved = [];
+function bumpWords(text) {   // you met these words in a text (a tutor reply, a finished chapter or article): each tracked word moves up one level, at most once a day. Any form of a word counts for its one entry
+  const idx = cardIndex(), day = today(), seen = new Set(), moved = []; let forms = false;
   for (const m of String(text).matchAll(WORD_RE)) {
-    const k = wkey(m[0]); if (!k || seen.has(k)) continue; seen.add(k);
-    const e = bank[k], c = idx.get(k);
+    const f = wkey(m[0]); if (!f) continue;
+    const k = lemOf(f), e = bank[k], c = idx.get(k);
     if (!e && !c) continue;                                  // only words you track: tapped, saved, or on a flashcard
+    if (e && addForm(e, m[0])) forms = true;                 // a new form of a tracked word: remember you met it
+    if (seen.has(k)) continue; seen.add(k);
     if (lockedLevel(e)) continue;                            // you set this level yourself
     if (e?.bd === day) continue;                             // once a day, so reading one chapter ten times does not graduate a word
     const i = wordInfo(k, idx);
     if (i.s === 'known' || i.lv >= MAXLV) continue;
     const w = bank[k] ||= { w:i.w, s:'new', n:0, t:0 };
+    addForm(w, m[0]);
     w.s = 'learning'; w.lv = i.lv + 1; w.bd = day;
-    moved.push({ k, w:i.w, from:i.lv, to:w.lv });
+    moved.push({ k, w:i.label, from:i.lv, to:w.lv });
   }
-  if (moved.length) { save(); refreshWords(); }
+  if (moved.length || forms) save();
+  if (moved.length) refreshWords();
   return moved;
 }
 const movedText = mv => `${mv.length} of your words moved up a level: ${mv.slice(0, 8).map(m => `${m.w} → ${LV_NAMES[m.to]}`).join(', ')}${mv.length > 8 ? ', …' : ''}.`;
@@ -825,20 +912,23 @@ const closeWord = () => { $('wordpop')?.remove(); };
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeWord(); });
 function openWord(raw, sentence = '') {
   closeWord();
-  const k = wkey(raw), e = touchWord(raw); if (!e) return;
+  const form = trimWord(raw), first = touchWord(raw); if (!first) return;
+  let k = lemOf(wkey(raw));   // the entry of the word's base form: every form you meet is counted there
+  const E = () => bank[k] || first;
   const pop = el('div'); pop.id = 'wordpop';
   const head = el('div', 'row'); head.style.alignItems = 'center';
-  const big = el('span', 'wpw', e.w); tint(big);
-  const hear = el('button', '', '🔊'); hear.title = 'Hear it'; hear.onclick = () => { unlockAudio(); speak(e.w); };
+  const big = el('span', 'wpw', form); tint(big);
+  const hear = el('button', '', '🔊'); hear.title = 'Hear it'; hear.onclick = () => { unlockAudio(); speak(form); };
   const x = el('button', '', '✕'); x.title = 'Close'; x.style.marginLeft = 'auto'; x.onclick = closeWord;
   head.append(big, hear, x);
-  const base = el('div', 'note'), lvl = el('div', 'note'), tag = el('div', 'note'), meaning = el('input'), btns = el('div'), card = el('button', '');
+  const base = el('div', 'note'), forms = el('div', 'note'), lvl = el('div', 'note'), tag = el('div', 'note'), meaning = el('input'), btns = el('div'), card = el('button', '');
   meaning.placeholder = 'Meaning (type your own if you like)'; meaning.style.marginTop = '8px';
-  meaning.onchange = () => { e.m = meaning.value.trim(); delete e.g; tag.textContent = ''; save(); };
+  meaning.onchange = () => { const e = E(); e.m = meaning.value.trim(); delete e.g; tag.textContent = ''; save(); };
   const paint = () => {
     const i = wordInfo(k);
-    base.textContent = i.base && wkey(i.base) !== k ? `Base form: ${i.base}` : '';
-    lvl.textContent = i.s === 'learning' ? `Level ${i.lv} of ${MAXLV}: ${LV_NAMES[i.lv]}. ${lockedLevel(i.e) ? '' : 'It moves up a level each day you meet it again in a story, article or tutor reply.'}` : i.s === 'known' ? 'Known.' : '';
+    base.textContent = i.label && i.label.toLowerCase() !== form.toLowerCase() ? `Base form: ${i.label}` : '';
+    const fm = i.forms; forms.textContent = fm.length > 1 || (fm.length === 1 && wkey(fm[0]) !== wkey(i.w)) ? `Forms you've met: ${fm.join(', ')}` : '';
+    lvl.textContent = i.s === 'learning' ? `Level ${i.lv} of ${MAXLV}: ${LV_NAMES[i.lv]}. ${lockedLevel(i.e) ? '' : 'It moves up a level each day you meet it again (in any form) in a story, article or tutor reply.'}` : i.s === 'known' ? 'Known.' : '';
     for (const b of btns.children) if (b.dataset.s) b.classList.toggle('on', b.dataset.s === i.s);
     card.textContent = i.c ? `✓ Flashcard (box ${i.c.box})` : '＋ Make a flashcard'; card.disabled = !!i.c;
     refreshWords();
@@ -849,21 +939,22 @@ function openWord(raw, sentence = '') {
   }
   card.className = 'st';
   card.onclick = () => {
-    const i = wordInfo(k), front = i.base && cardWord({ front:i.base }) === k ? i.base : e.w;
+    const i = wordInfo(k), e = E(), front = lemOf(cardWord({ front:i.label })) === k ? i.label : e.w;   // the card teaches the base form
     addCard(front, meaning.value.trim() || i.meaning || '?'); e.s = 'learning'; delete e.me; delete e.mk; save(); paint();
   };
   btns.append(card);
-  pop.append(head, base, meaning, lvl, tag, btns);
+  pop.append(head, base, forms, meaning, lvl, tag, btns);
   document.body.append(pop);
   const i = wordInfo(k);
   meaning.value = i.meaning;
-  if (e.g === 'ai' && e.m) tag.textContent = 'AI guess: check it, and type your own if it is wrong.';
+  if (E().g === 'ai' && E().m) tag.textContent = 'AI guess: check it, and type your own if it is wrong.';
   paint();
   if (!i.meaning && llmReady()) {   // nothing in the lists: ask the model once, and keep the answer
     tag.textContent = 'Looking it up… (the local model can take a few seconds)';
-    lookupWord(e.w, sentence).then(r => {
+    lookupWord(form, sentence).then(r => {
+      let e = E();
       if (r.meaning && !e.m) { e.m = r.meaning; e.g = 'ai'; }
-      if (r.base && !e.b) e.b = r.base;
+      if (r.base) { k = regroup(k, r.base); e = E(); if (!e.b && headKey(r.base) === k) e.b = r.base; }   // its base form: the entry moves under it (and merges with it)
       save();
       if ($('wordpop') === pop) { meaning.value = e.m || ''; tag.textContent = e.g === 'ai' ? 'AI guess: check it, and type your own if it is wrong.' : ''; paint(); }
     }).catch(() => { if ($('wordpop') === pop) tag.textContent = 'Could not look it up. Type the meaning yourself.'; });
@@ -877,7 +968,7 @@ function renderBank() {
     const b = el('button', f === bankFilter ? 'active' : '', label); b.onclick = () => { bankFilter = f; renderBank(); }; return b;
   }));
   const shown = all.filter(x => bankFilter === 'all' || x.s === bankFilter).sort((a, b) => (b.e?.t || 0) - (a.e?.t || 0) || a.w.localeCompare(b.w)).slice(0, 120);
-  $('pgWords').replaceChildren(...shown.map(x => { const s = el('span', 's-' + x.s, (x.meaning ? `${x.w} — ${x.meaning}` : x.w) + (x.s === 'learning' ? ` · L${x.lv}` : '')); s.onclick = () => openWord(x.w); return s; }));
+  $('pgWords').replaceChildren(...shown.map(x => { const s = el('span', 's-' + x.s, (x.meaning ? `${x.label} — ${x.meaning}` : x.label) + (x.s === 'learning' ? ` · L${x.lv}` : '')); s.onclick = () => openWord(x.w); return s; }));
 }
 
 // ---------- stories: one short story, told in German and European Portuguese; tap any word ----------
@@ -957,10 +1048,10 @@ function finishReading(fin, msg, text, record, nextBtn) {   // "I finished": a p
   save('profile', profile);
   fin.disabled = true; fin.textContent = '✓ Finished';
   msg.textContent = `Well done. That counts as today's practice: your streak is ${streak()} ${streak() === 1 ? 'day' : 'days'}. The words you tapped are in Progress > Word bank. ${moved.length ? movedText(moved) : ''}`;
-  const fresh = [...stTapped].map(k => wordInfo(k)).filter(i => i.s === 'new' && !i.e?.me && bank[i.k]);   // looked up, but not marked either way
+  const fresh = [...new Map([...stTapped].map(k => wordInfo(k)).filter(i => i.s === 'new' && !i.e?.me && bank[i.k]).map(i => [i.k, i])).values()];   // looked up, but not marked either way
   if (fresh.length) {
     const box = el('div', 'words'), go = el('button', '', `Mark these ${fresh.length} ${fresh.length === 1 ? 'word' : 'words'} as Learning`);
-    for (const i of fresh) { const s = el('span', '', i.meaning ? `${i.w} — ${i.meaning}` : i.w); s.onclick = () => openWord(i.w); box.append(s); }
+    for (const i of fresh) { const s = el('span', '', i.meaning ? `${i.label} — ${i.meaning}` : i.label); s.onclick = () => openWord(i.w); box.append(s); }
     go.style.marginTop = '8px';
     go.onclick = () => { for (const i of fresh) setStatus(i.k, 'learning'); refreshWords(); go.disabled = true; go.textContent = '✓ Marked as Learning: the tutor will work them into conversations'; };
     msg.after(box, go);
@@ -1105,10 +1196,10 @@ function reuseWords(n, skip = new Set()) {   // words to work on: status Learnin
   const rows = bankList().filter(x => (x.s === 'learning' || (x.s === 'new' && !x.e?.me && recent(x) && x.meaning)) && trimWord(x.w).length > 2 && !skip.has(stem(x.w)));
   const score = x => (x.s === 'learning' ? 6 : 0) + (x.c?.miss || 0) * 3 + (recent(x) ? 8 : 0) + (x.c?.box === 0 ? 1 : 0);
   rows.sort((a, b) => score(b) - score(a) || (a.e?.t || 0) - (b.e?.t || 0));
-  return rows.slice(0, n).map(x => ({ stem:stem(x.w), text:(x.c ? x.c.front : x.w) + (x.meaning ? ` (${x.meaning.slice(0, 40)})` : '') }));
+  return rows.slice(0, n).map(x => ({ stem:stem(x.w), stems:stemsOf(x), text:(x.c ? x.c.front : x.label) + (x.meaning ? ` (${x.meaning.slice(0, 40)})` : '') }));
 }
 const knownWords = (n, skip = new Set()) => bankList().filter(x => x.s === 'known' && trimWord(x.w).length > 2 && !skip.has(stem(x.w)))
-  .sort((a, b) => (b.e?.t || 0) - (a.e?.t || 0)).slice(0, n).map(x => x.c ? x.c.front : x.w);
+  .sort((a, b) => (b.e?.t || 0) - (a.e?.t || 0)).slice(0, n).map(x => x.c ? x.c.front : x.label);
 function reuseLine(n = 8, skip) {   // for the free modes (conversation, role-play, quiz, teach-back)
   const list = offered = reuseWords(n, skip);
   return list.length ? `\nWORDS TO REUSE (the learner is learning these right now: work 2 or 3 of them into your messages where they fit, in any grammatical form, and give the learner a reason to use them too; do not list them or translate them unasked): ${list.map(x => x.text).join(' | ')}` : '';
@@ -1210,7 +1301,7 @@ function renderAI(obj, fresh) {
     const w = document.createElement('div');
     w.className = 'words';
     for (const v of obj.vocab) {
-      const cw = cardWord({ front:String(v.word || '') }); if (cw && v.meaning) chatGloss.set(cw, String(v.meaning));   // tapping that word later needs no model lookup
+      const cw = cardWord({ front:String(v.word || '') }); if (cw && v.meaning) { chatGloss.set(cw, String(v.meaning)); chatGloss.set(lemOf(cw), String(v.meaning)); }   // tapping that word later needs no model lookup
       const s = document.createElement('span');
       s.textContent = `+ ${v.word} — ${v.meaning}`;
       s.title = 'Add to flashcards';
@@ -1239,7 +1330,7 @@ function renderAI(obj, fresh) {
     if (x.length) box.appendChild(el('div', 'note', `Beyond this unit's words and your word bank: ${x.join(', ')}`));
   }
   if (fresh && offered.length && obj.reply) {   // which of the words you are learning the tutor actually used
-    const rs = new Set(obj.reply.match(/\p{L}+/gu)?.map(stem) || []), used = offered.filter(x => rs.has(x.stem));
+    const rs = new Set(obj.reply.match(/\p{L}+/gu)?.map(stem) || []), used = offered.filter(x => (x.stems || [x.stem]).some(t => rs.has(t)));
     if (used.length) box.appendChild(el('div', 'note', '🔁 Your learning words: ' + used.map(x => x.text.replace(/ \(.*$/, '')).join(', ')));
   }
   if (fresh && obj.reply) {   // you have now seen these words again: the ones you track move up a level (once a day each)
@@ -1801,7 +1892,7 @@ function grade(ok) {
   unlockAudio();
   current.box = ok ? Math.min(current.box + 1, DAYS.length - 1) : 0;
   if (!ok) current.miss = (current.miss || 0) + 1;
-  { const k = cardWord(current); if (k && bank[k]) { delete bank[k].me; delete bank[k].mk; } }   // a review hands the word's status back to its card
+  { const k = lemOf(cardWord(current)); if (k && bank[k]) { delete bank[k].me; delete bank[k].mk; } }   // a review hands the word's status back to its card
   current.due = Date.now() + (ok ? DAYS[current.box] * 864e5 : 60e3);
   if (!profile.days.includes(today())) profile.days.push(today());
   save('cards', cards); save('profile', profile); updateDue();
@@ -1934,8 +2025,8 @@ function unitStray(text, u = currentUnit(), opts = {}) {   // words in a tutor l
   const fr = FREE[lang] || { numbers:'', names:'', cognates:'' };
   const ok = unitStems(u);
   if (opts.bank !== false) {   // words you are learning or know are fine too, and so are the ones the prompt offered (opts.bank:false = the unit's words only)
-    for (const x of bankList()) if (x.s !== 'new') ok.add(stem(x.w));
-    for (const o of offered) ok.add(o.stem);
+    for (const x of bankList()) if (x.s !== 'new') for (const t of stemsOf(x)) ok.add(t);   // (and every form of it you have met)
+    for (const o of offered) for (const t of o.stems || [o.stem]) ok.add(t);
   }
   const names = new Set(fr.names.split(' ').map(stem));
   for (const m of text.matchAll(NAME_CUE)) for (const n of m[1].split(/\s+/)) names.add(stem(n));
@@ -2293,6 +2384,7 @@ function refreshUI() {
   if (!$('view-stories').classList.contains('hidden')) renderStories();
 }
 (async function init() {
+  groupReady = true; if (store && groupBank()) save();
   if (SYNC) await pull();
   await checkHealth();
   if (!store) { renderLangBar(); showWho(); }   // first time on this device: who is learning?

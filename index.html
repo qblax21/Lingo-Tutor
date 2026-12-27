@@ -101,6 +101,10 @@
   .art-der { color:#2f6fed; } .art-die { color:#d6336c; } .art-das { color:#2f9e44; }
   .langbar { flex-basis:100%; display:flex; gap:6px; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; }
   .langbar::-webkit-scrollbar { display:none; }
+  .chars { display:flex; gap:4px; overflow-x:auto; scrollbar-width:none; margin:0 0 6px; }
+  .chars::-webkit-scrollbar { display:none; }
+  .chars button { flex:none; min-width:32px; padding:3px 8px; font-size:16px; }
+  .chars.hidden { display:none; }
   .langbar button { padding:2px 10px; font-size:13px; flex:none; white-space:nowrap; }
   header { padding:6px 12px; gap:6px 8px; }
   header h1 { font-size:16px; }
@@ -431,7 +435,35 @@ applyData(load('db', null) || load('store', null) || { cfg:load('cfg', {}), hist
 
 // ---------- languages ----------
 const labelOf = id => SHORT[id] || store.langs[id]?.target || id;
+// ---------- special characters: a small row of buttons above the answer boxes (German and Portuguese only) ----------
+const CHARS = { de:'ä ö ü ß Ä Ö Ü', pt:'ã õ á â ê é í ó ô ú ç Ã Õ Á Â Ê É Í Ó Ô Ú Ç' };
+function fillChars(row) {
+  const list = CHARS[lang]?.split(' ') || [];
+  row.classList.toggle('hidden', !list.length);
+  row.replaceChildren(...list.map(ch => {
+    const b = el('button', '', ch); b.type = 'button'; b.tabIndex = -1;
+    b.onpointerdown = b.onmousedown = e => e.preventDefault();   // the box keeps the focus, so the keyboard stays open
+    b.onclick = () => {
+      const t = row.target(); if (!t || t.disabled) return;
+      if (document.activeElement !== t) t.focus();
+      t.setRangeText(ch, t.selectionStart ?? t.value.length, t.selectionEnd ?? t.value.length, 'end');
+      t.dispatchEvent(new Event('input', { bubbles:true }));
+    };
+    return b;
+  }));
+}
+function charRow(target) {   // target(): the box a tapped character goes into
+  const row = el('div', 'chars'); row.target = target; fillChars(row); return row;
+}
+function langInputs() {   // after a language switch: the buttons, and what the phone's keyboard is told about the two free-text boxes
+  for (const row of document.querySelectorAll('.chars')) fillChars(row);
+  for (const t of [$('input'), $('ptarget')]) { t.spellcheck = false; t.setAttribute('autocorrect', 'off'); t.setAttribute('autocapitalize', 'off'); t.lang = lang === 'de' ? 'de' : lang === 'pt' ? 'pt-PT' : langCode(); }
+}
 function renderLangBar() {
+  if (!$('input').parentElement.previousElementSibling?.classList.contains('chars')) {   // (the two fixed boxes get their row once)
+    $('input').parentElement.before(charRow(() => $('input'))); $('ptarget').before(charRow(() => $('ptarget')));
+  }
+  langInputs();
   const ids = store ? [...new Set([...Object.keys(KNOWN), ...Object.keys(store.langs)])] : [];
   const bar = $('langbar');
   bar.replaceChildren(...ids.map(id => {
@@ -1006,7 +1038,7 @@ function wordCheck(box, st, done) {   // ask word st.i of the check in this box;
   const ask = el('p', 'note', `Word ${st.i + 1} of ${st.keys.length}: type it in ${cfg.target} (base form)`), q = el('div', 'big', checkPrompt(i));
   const input = el('input'); input.autocomplete = 'off'; input.autocapitalize = 'off'; input.spellcheck = false; input.placeholder = 'Your answer…';
   const go = el('button', 'primary', 'Check'), row = el('p', 'row'); row.append(go);
-  const body = el('div'); body.append(input, row);
+  const body = el('div'); body.append(charRow(() => input), input, row);
   box.replaceChildren(ask, q, body);
   const next = () => wordCheck(box, st, done);
   const check = () => {
@@ -1837,6 +1869,7 @@ function showCard(card, force) {
   else if (v.kind === 'type') {
     body.innerHTML = `<p><input id="cans" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type your answer…"></p><p><button id="ccheck" class="primary">Check</button> <button id="cskip">I don't know</button></p>`;
     const check = () => { const typed = $('cans').value, r = checkAnswer(typed, v.a); grading(r.ok, r.note); brazilTyped(typed, v.a, $('cres')); };
+    $('cans').before(charRow(() => $('cans')));
     $('ccheck').onclick = check;
     $('cskip').onclick = () => grading(false);
     $('cans').addEventListener('keydown', e => { if (e.key === 'Enter') check(); });
@@ -1949,6 +1982,7 @@ function listenCard(c, v, body) {
   const say = v.a, note = $('cask');
   const play = async slow => { try { note.textContent = v.ask; await playListen(say, slow); } catch (e) { note.textContent = (e.name === 'NotAllowedError' ? 'Tap Play to hear it.' : 'Could not play it: ' + (e.message || e)) + ' (or tap “I can’t tell”)'; } };
   body.innerHTML = `<p class="row" style="justify-content:center;flex-wrap:wrap"><button id="lslow">🐢 Replay slowly</button><button id="lnorm">🔊 Normal speed</button></p><p><input id="cans" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type what you hear…"></p><p><button id="ccheck" class="primary">Check</button> <button id="cskip">I can't tell</button></p>`;
+  $('cans').before(charRow(() => $('cans')));
   $('lslow').onclick = () => { unlockAudio(); play(true); };
   $('lnorm').onclick = () => { unlockAudio(); play(false); };
   const done = (res) => {
@@ -2159,17 +2193,19 @@ function showGrammar(u, onStart) {
   $('gramTitle').textContent = `📖 ${u.title}: ${u.note.title}`;
   $('gramNote').replaceChildren(...u.note.lines.map(l => { const p = el('p', '', l); p.style.margin = '8px 0'; return p; }));
   $('gramScore').textContent = '';
-  $('gramDrills').replaceChildren(...u.drills.map(([q, a, en], i) => {
+  let blank = null;
+  $('gramDrills').replaceChildren(charRow(() => blank || inputs[0]), ...u.drills.map(([q, a, en], i) => {
     const [pre, post] = q.split('___'), inp = el('input'), row = el('div'), line = el('div'), fb = el('div', 'note');
     inp.autocomplete = 'off'; inp.autocapitalize = 'off'; inp.spellcheck = false; inp.style.cssText = 'width:7.5em;display:inline-block;margin:0 4px';
     inp.addEventListener('keydown', e => { if (e.key === 'Enter') (inputs[i + 1] || { focus:check }).focus(); });
+    inp.addEventListener('focus', () => blank = inp);
     inputs.push(inp); row.style.margin = '10px 0';
     line.append(pre, inp, post); row.append(line, el('div', 'note', en), fb); row.fb = fb;
     return row;
   }));
   function check() {
     let score = 0;
-    [...$('gramDrills').children].forEach((row, i) => {
+    [...$('gramDrills').children].slice(1).forEach((row, i) => {
       const a = u.drills[i][1], res = gradeListen(inputs[i].value, Array.isArray(a) ? a : [a]);
       if (res.ok) score++;
       if (res.accents && row.logged !== res.got) { row.logged = res.got; logAccent(res); }   // once per different answer, not once per press of Check
@@ -2328,6 +2364,7 @@ function introWord(w) {   // meet a new word: see it, hear it, type it once
     diffLines($('clisten'), res, say); brazilTyped(g, say, $('cres'));
     const next = el('button', 'primary', 'Next →'); next.onclick = go; $('cbtns').append(next); next.focus();
   };
+  $('cans').before(charRow(() => $('cans')));
   $('ccheck').onclick = check;
   $('cans').addEventListener('keydown', e => { if (e.key === 'Enter') check(); });
   $('cans').focus(); hear(false);
